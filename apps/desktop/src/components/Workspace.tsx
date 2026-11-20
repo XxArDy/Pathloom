@@ -105,13 +105,13 @@ export function Workspace() {
           <GitBadge />
           <UsageMeter />
           <div className="views" role="tablist">
-            <button role="tab" aria-selected={view === 'board'} className={`btn sm ${view === 'board' ? 'on' : ''}`} onClick={() => set({ view: 'board' })}><IconLayoutBoard size={14} />{t('views.board')}</button>
-            <button role="tab" aria-selected={view === 'list'} className={`btn sm ${view === 'list' ? 'on' : ''}`} onClick={() => set({ view: 'list' })}><IconListDetails size={14} />{t('views.list')}</button>
-            <button role="tab" aria-selected={view === 'overview'} className={`btn sm ${view === 'overview' ? 'on' : ''}`} onClick={() => set({ view: 'overview' })}><IconChartDonut size={14} />{t('views.overview')}</button>
-            <button role="tab" aria-selected={view === 'agenda'} className={`btn sm ${view === 'agenda' ? 'on' : ''}`} onClick={() => set({ view: 'agenda' })}><IconCalendarEvent size={14} />{t('views.agenda')}</button>
-            <button role="tab" aria-selected={view === 'timeline'} className={`btn sm ${view === 'timeline' ? 'on' : ''}`} onClick={() => set({ view: 'timeline' })}><IconTimeline size={14} />{t('views.timeline')}</button>
+            <button role="tab" aria-selected={view === 'board'} className={`btn sm ${view === 'board' ? 'on' : ''}`} title={t('views.board')} onClick={() => set({ view: 'board' })}><IconLayoutBoard size={14} /><span className="lbl">{t('views.board')}</span></button>
+            <button role="tab" aria-selected={view === 'list'} className={`btn sm ${view === 'list' ? 'on' : ''}`} title={t('views.list')} onClick={() => set({ view: 'list' })}><IconListDetails size={14} /><span className="lbl">{t('views.list')}</span></button>
+            <button role="tab" aria-selected={view === 'overview'} className={`btn sm ${view === 'overview' ? 'on' : ''}`} title={t('views.overview')} onClick={() => set({ view: 'overview' })}><IconChartDonut size={14} /><span className="lbl">{t('views.overview')}</span></button>
+            <button role="tab" aria-selected={view === 'agenda'} className={`btn sm ${view === 'agenda' ? 'on' : ''}`} title={t('views.agenda')} onClick={() => set({ view: 'agenda' })}><IconCalendarEvent size={14} /><span className="lbl">{t('views.agenda')}</span></button>
+            <button role="tab" aria-selected={view === 'timeline'} className={`btn sm ${view === 'timeline' ? 'on' : ''}`} title={t('views.timeline')} onClick={() => set({ view: 'timeline' })}><IconTimeline size={14} /><span className="lbl">{t('views.timeline')}</span></button>
           </div>
-          <button className="btn sm" title={`${t('people.quick.title')} (${label('app.quickAdd', keys)})`} onClick={() => set({ peopleDialog: 'quickAdd' })}><IconPlus size={14} />{t('people.quick.button')}</button>
+          <button className="btn sm" title={`${t('people.quick.title')} (${label('app.quickAdd', keys)})`} onClick={() => set({ peopleDialog: 'quickAdd' })}><IconPlus size={14} /><span className="lbl">{t('people.quick.button')}</span></button>
           {proposals.length > 0 && (
             <button className="btn sm pri" onClick={() => set({ proposalsOpen: true })}><IconSparkles size={14} />{t('proposals.button', { count: proposals.length })}</button>
           )}

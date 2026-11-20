@@ -101,6 +101,9 @@ export function ApprovalBox({ stage, taskId }: { stage: StageView; taskId: strin
   const ap = info.approval;
   const images = (info.files ?? []).filter(isImageFile);
   const ev = stage.evidence?.[taskId];
+  const done = stage.tasks.some((t) => t.id === taskId ? t.done : t.sub.some((u) => u.id === taskId && u.done));
+  // Open = waiting for the owner: a pending request, or an approval task an agent left without one.
+  const open = ap ? ap.state === 'pending' : !done;
   const [rejecting, setRejecting] = useState(false);
   const [reasons, setReasons] = useState<string[]>([]);
   const [comment, setComment] = useState('');
@@ -139,7 +142,9 @@ export function ApprovalBox({ stage, taskId }: { stage: StageView; taskId: strin
           {images.map((f) => <img key={f} src={fileUrl(f)} alt={f} title={f} onClick={() => setBig(fileUrl(f))} />)}
         </div>
       )}
-      {ap?.state === 'pending' && (
+      {!open && <MessageField value={comment} onChange={setComment} placeholder={t('approval.message')} onEnter={() => void send()} />}
+      {!open && comment.trim() && <div className="prop-actions"><button className="btn push" disabled={busy} onClick={() => void send()}><IconSend size={14} />{t('approval.send')}</button></div>}
+      {open && (
         <>
           <MessageField value={comment} onChange={setComment} placeholder={t('approval.message')} onEnter={() => void send()} />
           {rejecting ? (

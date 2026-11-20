@@ -4,7 +4,7 @@ import { IconX, IconChevronDown, IconChevronRight, IconExternalLink } from '@tab
 import { useApp } from '../store';
 import type { StageView } from '@pathloom/canvas';
 import type { InboxItem } from '../api';
-import { ApprovalBox, DecisionBox } from './ApprovalCard';
+import { ApprovalBox, DecisionBox, taskKind } from './ApprovalCard';
 
 const KINDS: InboxItem['kind'][] = ['approval', 'decision', 'owner'];
 
@@ -58,7 +58,8 @@ function InboxRow({ item, expanded, onToggle, onOpen, stage }: {
   item: InboxItem; expanded: boolean; onToggle: () => void; onOpen: () => void; stage: StageView | undefined;
 }) {
   const { t } = useTranslation();
-  if (item.kind === 'owner' || !stage) {
+  const kind = item.kind === 'owner' && stage ? taskKind(stage, item.task_id) : item.kind;
+  if (kind === 'owner' || !kind || !stage) {
     return <li><button onClick={onOpen}><span className="tid">{item.task_id}</span> {item.title}</button></li>;
   }
   const Chevron = expanded ? IconChevronDown : IconChevronRight;
@@ -68,7 +69,7 @@ function InboxRow({ item, expanded, onToggle, onOpen, stage }: {
         <button aria-expanded={expanded} onClick={onToggle}><Chevron size={13} /> <span className="tid">{item.task_id}</span> {item.title}</button>
         <button className="icon-btn" style={{ width: 'auto' }} aria-label={t('inbox.openTask')} title={t('inbox.openTask')} onClick={onOpen}><IconExternalLink size={14} /></button>
       </div>
-      {expanded && (item.kind === 'approval' ? <ApprovalBox stage={stage} taskId={item.task_id} /> : <DecisionBox stage={stage} taskId={item.task_id} />)}
+      {expanded && (kind === 'approval' ? <ApprovalBox stage={stage} taskId={item.task_id} /> : <DecisionBox stage={stage} taskId={item.task_id} />)}
     </li>
   );
 }
