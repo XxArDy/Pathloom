@@ -3,6 +3,7 @@ import { useTranslation } from 'react-i18next';
 import { api, errorText, type Agenda, type AgendaItem } from '../api';
 import { useApp } from '../store';
 import { localDate } from '../reminders';
+import { fmtDate } from '../i18n';
 
 /** Today / Week: overdue, due, blocked and "waiting for me" (docs/m10 §А3). */
 export function AgendaView() {
@@ -25,7 +26,7 @@ export function AgendaView() {
           <li key={i.key}>
             <button onClick={() => open(i.key)}>
               <span className="tid">{i.key}</span> {i.title}
-              {i.due && <span className="ag-meta">{t('agenda.due_on', { date: i.due.slice(0, 10) })}</span>}
+              {i.due && <span className="ag-meta">{t('agenda.due_on', { date: fmtDate(i.due) })}</span>}
             </button>
           </li>
         ))}

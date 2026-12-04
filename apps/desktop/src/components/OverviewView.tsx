@@ -1,11 +1,12 @@
 import { useEffect, useMemo, useState } from 'react';
-import { api, type UsageSummary } from '../api';
+import { api, errorText, type UsageSummary } from '../api';
 import { useTranslation } from 'react-i18next';
-import { IconLock, IconCalendar, IconSparkles, IconUser, IconDiamond } from '@tabler/icons-react';
+import { IconHourglassEmpty, IconCalendar, IconSparkles, IconUser, IconDiamond, IconCopy, IconCheck, IconFileExport } from '@tabler/icons-react';
 import type { CardElement, FrameElement, StageView, Task } from '@pathloom/canvas';
 import { useApp } from '../store';
 import { focusStage } from './Sidebar';
-import { ago, agentText, claimOf, whoText } from '../agents';
+import { actionText, ago, agentText, claimOf, whoText } from '../agents';
+import { fmtDate } from '../i18n';
 
 const fmtTokens = (n: number) => (n >= 1e6 ? `${(n / 1e6).toFixed(1)}M` : n >= 1e3 ? `${Math.round(n / 1e3)}k` : String(n));
 const fmtUsage = (u: { tokens_in: number; tokens_out: number; cost_usd?: number }) =>
@@ -25,6 +26,48 @@ function UsageBox() {
       <h3>{t('usage.title')} <span className="muted">{fmtUsage(u.total)}</span></h3>
       {top(u.by_agent).map(([k, v]) => <div key={k} className="ov-row"><span className="grow">{agentText(k, agents)}</span><span className="muted">{fmtUsage(v)}</span></div>)}
       {top(u.by_stage).map(([k, v]) => <div key={k} className="ov-row"><span className="grow mono">{k}</span><span className="muted">{fmtUsage(v)}</span></div>)}
+    </section>
+  );
+}
+
+const REPORT_DAYS = [7, 14, 30] as const;
+
+/** The plan in plain words for the last N days (done, next, stuck, waiting), ready to paste to a client or a chat. */
+function ReportBox() {
+  const { t, i18n } = useTranslation();
+  const { stages, set } = useApp();
+  const [days, setDays] = useState<number>(7);
+  const [text, setText] = useState<string | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const [copied, setCopied] = useState(false);
+  const lang = i18n.language.startsWith('uk') ? 'uk' : 'en';
+  useEffect(() => {
+    let alive = true;
+    api.reportText(days, lang)
+      .then((r) => { if (alive) { setText(r); setError(null); } })
+      .catch((e) => { if (alive) { setText(null); setError(errorText(e)); } });
+    return () => { alive = false; };
+  }, [days, lang, stages]);
+  const copy = () => {
+    if (!text) return;
+    navigator.clipboard.writeText(text)
+      .then(() => { setCopied(true); setTimeout(() => setCopied(false), 1500); })
+      .catch((e) => set({ error: errorText(e) }));
+  };
+  return (
+    <section className="box report" aria-labelledby="ov-report-h">
+      <div className="box-head">
+        <h3 id="ov-report-h">{t('report.title')}</h3>
+        <select className="who-filter" value={days} aria-label={t('report.period')} onChange={(e) => setDays(Number(e.target.value))}>
+          {REPORT_DAYS.map((d) => <option key={d} value={d}>{t('report.days', { count: d })}</option>)}
+        </select>
+        <span className="push" />
+        <button className="btn sm" onClick={() => set({ peopleDialog: 'export' })}><IconFileExport size={14} />{t('report.export')}</button>
+        <button className="btn sm pri" disabled={!text} onClick={copy}>{copied ? <IconCheck size={14} /> : <IconCopy size={14} />}{copied ? t('report.copied') : t('report.copy')}</button>
+      </div>
+      {text != null ? <div className="report-text">{reportLines(text)}</div>
+        : error ? <p className="muted">{t('report.unavailable')}</p>
+        : <p className="muted">{t('report.loading')}</p>}
     </section>
   );
 }
@@ -72,6 +115,7 @@ export function OverviewView() {
     <div className="page overview">
       <h1>{project?.name}</h1>
       <p className="muted">{t('overview.subtitle')}</p>
+      <ReportBox />
       <div className="ov-grid">
         <section className="box">
           <h3>{t('overview.progress')}</h3>
@@ -104,7 +148,7 @@ export function OverviewView() {
           {data.blocked.length === 0 && <p className="muted">{t('overview.noneBlocked')}</p>}
           {data.blocked.slice(0, 8).map(({ s, waiting }) => (
             <button key={s.key} className="ov-row" onClick={() => go(s.key)}>
-              <IconLock size={14} className="muted" /><span className="grow">{s.key} · {s.title}</span>
+              <IconHourglassEmpty size={14} className="muted" /><span className="grow">{s.key} · {s.title}</span>
               <span className="muted">{t('overview.waits', { keys: waiting.join(', ') })}</span>
             </button>
           ))}
@@ -115,7 +159,7 @@ export function OverviewView() {
           {data.deadlines.map((s) => (
             <button key={s.key} className="ov-row" onClick={() => go(s.key)}>
               {s.kind === 'milestone' ? <IconDiamond size={14} className="muted" /> : <IconCalendar size={14} className="muted" />}
-              <span className="grow">{s.title}</span><span className="muted">{s.due}</span>
+              <span className="grow">{s.title}</span><span className="muted nowrap">{fmtDate(s.due)}</span>
             </button>
           ))}
         </section>
@@ -136,8 +180,8 @@ export function OverviewView() {
           {activity.slice(0, 15).map((e, i) => (
             <button key={`${e.at}-${i}`} className="ov-row" onClick={() => e.stages[0] && go(e.stages[0])}>
               {e.source === 'app' ? <IconUser size={14} className="muted" /> : <IconSparkles size={14} className="ac" />}
-              <span className="grow"><b className="act-who">{e.source === 'app' || e.author === 'me' ? t('who.me') : agentText(e.author, agents)}</b> {e.summary}</span>
-              <span className="muted">{ago(e.at, t)}</span>
+              <span className="grow clamp2"><b className="act-who">{e.source === 'app' || e.author === 'me' ? t('who.me') : agentText(e.author, agents)}</b> {actionText(e, t)}</span>
+              <span className="muted nowrap">{ago(e.at, t)}</span>
             </button>
           ))}
         </section>
@@ -148,11 +192,21 @@ export function OverviewView() {
           {data.notes.map(({ s, c }, i) => (
             <button key={`${s.key}-${i}`} className="ov-row" onClick={() => go(s.key)}>
               {c.author.startsWith('agent') ? <IconSparkles size={14} className="ac" /> : <IconUser size={14} className="muted" />}
-              <span className="grow">{c.text}</span><span className="muted">{s.key}</span>
+              <span className="grow clamp2">{c.text}</span><span className="muted">{s.key}</span>
             </button>
           ))}
         </section>
       </div>
     </div>
   );
+}
+
+/** The report is markdown (copied as is); show its `#` headings and `- ` items without the markup. */
+function reportLines(text: string) {
+  return text.split('\n').filter((l) => l.trim()).map((l, i) => {
+    const h = l.match(/^#+\s+(.*)/);
+    if (h) return <h4 key={i}>{h[1]}</h4>;
+    const li = l.match(/^\s*[-*]\s+(.*)/);
+    return li ? <div key={i} className="report-li">{li[1]}</div> : <p key={i}>{l}</p>;
+  });
 }

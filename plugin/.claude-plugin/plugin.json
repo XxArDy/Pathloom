@@ -1,7 +1,8 @@
 {
   "name": "pathloom",
-  "version": "0.1.1",
-  "description": "Plan projects on a Pathloom board: stages, tasks, dependencies and progress through the pathloom MCP server.",
+  "version": "0.1.2",
+  "description": "Plan projects on a Pathloom board (infinite canvas + roadmap): stages, tasks, dependencies, progress, claims, checks run by Pathloom and reviews through the pathloom MCP server.",
+  "keywords": ["mcp", "roadmap", "project-planning", "task-board", "kanban", "whiteboard", "agents", "git-worktree"],
   "author": { "name": "XxArDy" },
   "license": "MIT OR Apache-2.0",
   "repository": "https://github.com/XxArDy/Pathloom"

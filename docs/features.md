@@ -21,6 +21,23 @@
 - Експорт md/csv/github/html (`pathloom export`), імпорт md/csv/trello/notion/spec-kit (`pathloom import`), історія з відкатом (`pathloom history`, `pathloom revert`).
 - Для оркестраторів: стан сесії (`pathloom session set`, `update_session`), спільна черга погоджень (`respond_approval`, `answer_decision`, `allow_client_answers`), події й `watch --json --stage --type`, посилання `pathloom://open?...` (`pathloom deeplink`).
 
+## Статус: зроблено у 0.1.2
+
+Контракт: [m11-v012-contracts.md](m11-v012-contracts.md).
+
+- Чисте дерево: збереження кінців рядків (CRLF/LF) при запису; `[git] auto_commit` комітить лише файли Pathloom (`pathloom git auto-commit on|off`).
+- Git worktrees: `pathloom` / `pathloom mcp` у worktree працюють з планом основного checkout; захоплення записує worktree.
+- `run_check`: Pathloom сам запускає перевірку з allow-list власника (`checks` у `project.toml`, `pathloom checks`), пише лог, доказ «запущено Pathloom», `Fix:`-задачу при провалі.
+- Доказ: повторні запуски тестів (`reruns`, «зелено з повтором»), доказ без команди — посилання або скриншот.
+- Захоплення тримаються, поки клієнт підключений (keep-alive); картка показує «підключено».
+- Раунди рев'ю (`review_task`, `pathloom review`): зауваження з важливістю, виправлено, пройдено.
+- Скриншоти на задачі до/після, темна/світла тема (`add_artifact`, `pathloom task shot`).
+- Коміти з `(WIRE-04)` у темі прив'язуються до задачі; `list_commits` з фільтром `task`.
+- `next`: м'які залежності (`soft_pending`) після повністю готових задач.
+- Лічильник «чекає на власника» (`project_info.waiting`, подія `waiting`), одна сторінка «Чекає на мене» разом із пропозиціями.
+- Менше токенів: `pathloom mcp --tools core`, `resume`, `report`, команда `/pathloom` у плагіні; усі MCP-інструменти з title і чотирма hints.
+- Шість шаблонів для інших ролей (контент-план, дослідження, план тестування, дизайн-спринт, проєкт для клієнта, функція в коді).
+
 ## MVP
 
 ### Полотно

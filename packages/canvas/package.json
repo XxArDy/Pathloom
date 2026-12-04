@@ -1,7 +1,10 @@
 {
   "name": "@pathloom/canvas",
-  "version": "0.1.1",
+  "version": "0.1.2",
   "private": true,
+  "repository": {"type":"git","url":"https://github.com/XxArDy/Pathloom"},
+  "homepage": "https://github.com/XxArDy/Pathloom",
+  "keywords": ["canvas2d","whiteboard","roadmap","infinite-canvas"],
   "type": "module",
   "description": "Pathloom whiteboard + roadmap canvas (Canvas2D, no React)",
   "main": "src/index.ts",

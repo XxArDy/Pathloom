@@ -1,7 +1,7 @@
 import { useMemo, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import {
-  IconSearch, IconMap, IconPlus, IconCircleCheck, IconProgress, IconPlayerPlay, IconLock,
+  IconSearch, IconMap, IconPlus, IconCircleCheck, IconProgress, IconPlayerPlay, IconHourglassEmpty,
   IconDiamond, IconFlag,
 } from '@tabler/icons-react';
 import type { CardElement, StageStatus } from '@pathloom/canvas';
@@ -17,7 +17,7 @@ export function StatusIcon({ status, milestone }: { status: StageStatus; milesto
     case 'done': return <IconCircleCheck size={15} className={cls} />;
     case 'active': return <IconProgress size={15} className={cls} />;
     case 'ready': return <IconPlayerPlay size={15} className={cls} />;
-    default: return <IconLock size={15} className={cls} />;
+    default: return <IconHourglassEmpty size={15} className={cls} />;
   }
 }
 
@@ -30,7 +30,9 @@ export function focusStage(key: string): void {
 
 export function Sidebar() {
   const { t } = useTranslation();
-  const { boards, activeBoard, board, stages, selectedStage, openBoard, createBoard } = useApp();
+  const { boards, activeBoard, board, stages, selectedStage, openBoard, createBoard, view } = useApp();
+  // The board view lists the stages placed on it; List, Overview and the rest show every stage of the project.
+  const boardOnly = view === 'board';
   const [filter, setFilter] = useState<Filter>('all');
   const [query, setQuery] = useState('');
   const [naming, setNaming] = useState(false);
@@ -38,8 +40,8 @@ export function Sidebar() {
 
   const onBoard = useMemo(() => {
     const keys = new Set(board?.elements.filter((e): e is CardElement => e.type === 'card').map((e) => e.ref));
-    return stages.filter((s) => keys.has(s.key)).sort((a, b) => a.key.localeCompare(b.key, undefined, { numeric: true }));
-  }, [board, stages]);
+    return stages.filter((s) => !boardOnly || keys.has(s.key)).sort((a, b) => a.key.localeCompare(b.key, undefined, { numeric: true }));
+  }, [board, stages, boardOnly]);
 
   const q = query.trim().toLowerCase();
   const list = onBoard.filter((s) => {
@@ -89,16 +91,17 @@ export function Sidebar() {
         )}
       </div>
 
-      <div className="sec">{t('sidebar.stages')}</div>
+      <div className="sec">{t(boardOnly ? 'sidebar.stages' : 'sidebar.allStages')}</div>
       <div className="flt" role="tablist">
         {(['all', 'active', 'done'] as Filter[]).map((f) => (
-          <button key={f} className={filter === f ? 'on' : ''} onClick={() => setFilter(f)}>{t(`sidebar.${f}`)}</button>
+          <button key={f} role="tab" aria-selected={filter === f} className={filter === f ? 'on' : ''} onClick={() => setFilter(f)}>{t(`sidebar.${f}`)}</button>
         ))}
       </div>
       <div className="outline">
-        {list.length === 0 && <p className="muted pad">{t('sidebar.noStages')}</p>}
+        {list.length === 0 && <p className="muted pad">{t(onBoard.length ? 'sidebar.noMatch' : boardOnly ? 'sidebar.noStages' : 'sidebar.noStagesYet')}</p>}
         {list.map((s) => (
-          <button key={s.key} className={`ol ${s.key === selectedStage ? 'on' : ''}`} onClick={() => focusStage(s.key)}>
+          <button key={s.key} className={`ol ${s.key === selectedStage ? 'on' : ''}`} aria-current={s.key === selectedStage || undefined} onClick={() => focusStage(s.key)}
+            title={s.status === 'blocked' ? `${t(`status.${s.status}`)} · ${t('overview.waits', { keys: s.depends.filter((d) => !d.soft && stages.find((x) => x.key === d.id)?.status !== 'done').map((d) => d.id).join(', ') })}` : s.title}>
             <StatusIcon status={s.status} milestone={s.kind === 'milestone'} />
             <span className="k">{s.key}</span>
             <span className="n">{s.title}</span>

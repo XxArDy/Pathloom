@@ -349,14 +349,41 @@ fn open_url(app: AppHandle, url: String) -> CmdResult<()> {
     app.opener().open_url(url, None::<&str>).map_err(|e| e.to_string())
 }
 
-/// Open a project-relative artifact file with the system's default app (paths outside the project fail).
+/// File types that open with one click: documents and images, nothing a system could run. An agent can put any
+/// project path in a link, so every other type is only revealed in the file manager (the user decides there).
+const OPEN_DIRECTLY: [&str; 12] = ["png", "jpg", "jpeg", "gif", "webp", "svg", "pdf", "txt", "md", "log", "json", "csv"];
+
+fn opens_directly(path: &Path) -> bool {
+    let ext = path.extension().and_then(|e| e.to_str()).map(str::to_ascii_lowercase).unwrap_or_default();
+    OPEN_DIRECTLY.contains(&ext.as_str())
+}
+
+/// Open a project-relative artifact file with the system's default app when it is a safe type, else reveal it
+/// in the file manager (paths outside the project fail).
 #[tauri::command]
 fn artifact_open(app: AppHandle, state: State<'_, AppState>, path: String) -> CmdResult<()> {
     let full = with_project(&state, |p| p.artifact_path(&path))?;
-    if pathloom_core::url::is_executable(&full) {
-        return Err(format!("{path}: programs and scripts are not opened from a plan; open it from the file manager"));
+    if opens_directly(&full) {
+        app.opener().open_path(full.display().to_string(), None::<&str>).map_err(|e| e.to_string())
+    } else {
+        app.opener().reveal_item_in_dir(&full).map_err(|e| e.to_string())
     }
-    app.opener().open_path(full.display().to_string(), None::<&str>).map_err(|e| e.to_string())
+}
+
+#[cfg(test)]
+mod open_tests {
+    use super::opens_directly;
+    use std::path::Path;
+
+    #[test]
+    fn only_documents_and_images_open_directly() {
+        for ok in ["a.png", "b.PDF", "c.md", "d.csv", "e.svg", "f.log", "g.json", "h.txt", "i.jpeg", "j.gif", "k.webp"] {
+            assert!(opens_directly(Path::new(ok)), "{ok}");
+        }
+        for no in ["a.exe", "b.bat", "c.ps1", "d.lnk", "e.html", "f.hta", "g.jar", "h.sh", "i", "j.docm", "k.png.exe", "l.url"] {
+            assert!(!opens_directly(Path::new(no)), "{no}");
+        }
+    }
 }
 
 /// Open the bundled third-party license notices (or the repo copy in development).
@@ -447,16 +474,35 @@ fn usage_summary(state: State<'_, AppState>) -> CmdResult<pathloom_core::UsageSu
 
 /// Run a shell command in `root` off the UI thread; returns the evidence (exit code, duration) or the error.
 async fn run_shell(root: std::path::PathBuf, cmd: String) -> CmdResult<Result<pathloom_core::Evidence, String>> {
-    tauri::async_runtime::spawn_blocking(move || pathloom_core::run_check(&cmd, Some(&root), true).map_err(|e| e.to_string()))
+    tauri::async_runtime::spawn_blocking(move || {
+        // The app ran the command itself: the evidence says so (agents cannot claim it).
+        pathloom_core::run_check(&cmd, Some(&root), true)
+            .map(|mut e| {
+                e.run_by_pathloom = true;
+                e
+            })
+            .map_err(|e| e.to_string())
+    })
         .await
         .map_err(|e| e.to_string())
 }
 
 /// Run a gate's `check` in the project folder (after the user confirmed it in the UI) and record the result.
 #[tauri::command]
-async fn gate_run(state: State<'_, AppState>, key: String) -> CmdResult<Vec<StageView>> {
+async fn gate_run(state: State<'_, AppState>, key: String, confirmed: bool, command: Option<String>) -> CmdResult<Vec<StageView>> {
     let p = with_project(&state, |p| Ok(p.clone()))?;
+    // Re-read from the file: an agent can change the `check` between what the UI showed and now.
     let check = p.load_stage(&key).map_err(|e| e.to_string())?.check.ok_or("this gate has no check command")?;
+    if !p.checks().iter().any(|c| c.trim() == check.trim()) {
+        if !confirmed {
+            return Err(format!("NOT_ALLOWED:{check}"));
+        }
+        let shown = command.ok_or("confirmed run needs the command that was shown")?;
+        if shown.trim() != check.trim() {
+            return Err(format!("CHANGED:{check}"));
+        }
+        p.add_check(&check).map_err(|e| e.to_string())?;
+    }
     let (root, cmd) = (p.root.clone(), check.clone());
     let mut ev = run_shell(root, cmd).await??;
     let code = ev.exit_code;
@@ -468,6 +514,31 @@ async fn gate_run(state: State<'_, AppState>, key: String) -> CmdResult<Vec<Stag
         return Err(format!("`{check}` exited with {code}: the gate stays open"));
     }
     views(&p).map_err(|e| e.to_string())
+}
+
+/// The owner's allow-list of check commands (`.pathloom/local.toml`).
+#[tauri::command]
+fn checks_list(state: State<'_, AppState>) -> CmdResult<Vec<String>> {
+    with_project(&state, |p| Ok(p.checks()))
+}
+
+#[tauri::command]
+fn checks_add(state: State<'_, AppState>, command: String) -> CmdResult<()> {
+    with_project(&state, |p| p.add_check(&command))
+}
+
+#[tauri::command]
+fn checks_remove(state: State<'_, AppState>, command: String) -> CmdResult<()> {
+    with_project(&state, |p| p.remove_check(&command))
+}
+
+/// Progress report in plain words (Markdown) for the last `days` days; `lang` is `en` or `uk`.
+#[tauri::command]
+fn report_text(state: State<'_, AppState>, days: u32, lang: String) -> CmdResult<String> {
+    with_project(&state, |p| {
+        let today = pathloom_core::today_utc();
+        Ok(p.report(days, &today)?.to_markdown(pathloom_core::resolve_lang(Some(&lang))))
+    })
 }
 
 #[tauri::command]
@@ -915,6 +986,10 @@ pub fn run() {
             git_head,
             stage_commits,
             gate_run,
+            checks_list,
+            checks_add,
+            checks_remove,
+            report_text,
             proposals_list,
             proposal_decide,
             stage_update,

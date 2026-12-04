@@ -6,11 +6,13 @@ use crate::error::{Error, Result};
 use serde::{Deserialize, Serialize};
 
 /// Result of a check (tests, build, lint) attached to a done task.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
 pub struct Evidence {
-    /// Command that was run, e.g. `cargo test --workspace` (1-500 chars, one line).
+    /// Command that was run, e.g. `cargo test --workspace` (1-500 chars, one line). May be empty when `link` is set.
+    #[serde(default)]
     pub command: String,
-    /// Process exit code. Only 0 can mark a task done.
+    /// Process exit code. Only 0 can mark a task done. Required, except with `link` (then a missing one is 0).
+    #[serde(default = "no_exit_code")]
     pub exit_code: i32,
     /// How long the check ran, in milliseconds.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -27,6 +29,16 @@ pub struct Evidence {
     /// Git branch the check ran on (up to 200 chars, one line).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub branch: Option<String>,
+    /// Pathloom ran the command itself (`run_check`, `task done --run`, the app). Agents cannot set it: it is
+    /// forced to false on everything an agent sends.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub run_by_pathloom: bool,
+    /// Tests that failed first and passed on a rerun (up to 20). The board shows "green, with rerun".
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub reruns: Vec<Rerun>,
+    /// Proof that is not a command: an http(s) link (post, Figma, PR) or a project-relative path (a screenshot).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub link: Option<String>,
     /// When it was attached (RFC3339 UTC). Set by Pathloom.
     #[serde(default)]
     pub at: String,
@@ -34,6 +46,35 @@ pub struct Evidence {
     #[serde(default)]
     pub by: String,
 }
+
+/// Serde default for a missing `exit_code`: a marker that [`Evidence::normalize`] turns into 0 (with `link`) or an
+/// error, so a forgotten exit code can never count as a pass. Values built in Rust use `Default` (0).
+fn no_exit_code() -> i32 {
+    i32::MIN
+}
+
+/// Result of one rerun of a test.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
+#[serde(rename_all = "lowercase")]
+pub enum RerunResult {
+    Pass,
+    Fail,
+}
+
+/// A test that was run again (flaky test, retry).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
+pub struct Rerun {
+    /// Test name, 1-200 characters, one line.
+    pub test: String,
+    /// `pass` | `fail`.
+    pub result: RerunResult,
+    /// How many runs it took (1 or more).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub attempts: Option<u32>,
+}
+
+/// Most reruns kept on one piece of evidence.
+pub const MAX_RERUNS: usize = 20;
 
 fn bad(msg: impl Into<String>) -> Error {
     Error::InvalidSpec(msg.into())
@@ -55,11 +96,34 @@ impl Evidence {
             log: opt(self.log),
             commit: opt(self.commit).map(|c| crate::taskstatus::check_sha(&c)).transpose()?,
             branch: opt(self.branch),
+            run_by_pathloom: self.run_by_pathloom,
+            reruns: self.reruns,
+            link: opt(self.link).map(|l| crate::project::check_artifact(&l)).transpose()?,
             at: self.at.trim().to_string(),
             by: self.by.trim().to_string(),
         };
-        if !(1..=500).contains(&e.command.chars().count()) {
-            return Err(bad("evidence command must be 1-500 characters"));
+        let command_len = e.command.chars().count();
+        if command_len > 500 || (command_len == 0 && e.link.is_none()) {
+            return Err(bad("evidence command must be 1-500 characters (or give a link)"));
+        }
+        if e.reruns.len() > MAX_RERUNS {
+            return Err(bad(format!("evidence reruns: at most {MAX_RERUNS}")));
+        }
+        let mut e = e;
+        if e.exit_code == i32::MIN {
+            if e.link.is_none() {
+                return Err(bad("evidence exit_code is required (0 = the check passed)"));
+            }
+            e.exit_code = 0;
+        }
+        for r in &mut e.reruns {
+            r.test = one_line(&r.test);
+            if !(1..=200).contains(&r.test.chars().count()) {
+                return Err(bad("rerun test must be 1-200 characters"));
+            }
+            if r.attempts == Some(0) {
+                return Err(bad("rerun attempts must be 1 or more"));
+            }
         }
         if e.summary.as_ref().is_some_and(|s| s.chars().count() > 120) {
             return Err(bad("evidence summary must be at most 120 characters"));
@@ -87,7 +151,7 @@ mod tests {
     use super::*;
 
     fn ev(cmd: &str, code: i32) -> Evidence {
-        Evidence { command: cmd.into(), exit_code: code, duration_ms: None, summary: None, log: None, commit: None, branch: None, at: String::new(), by: String::new() }
+        Evidence { command: cmd.into(), exit_code: code, ..Default::default() }
     }
 
     #[test]
@@ -107,5 +171,35 @@ mod tests {
         assert!(Evidence { branch: Some("b".repeat(201)), ..ev("x", 0) }.normalize().is_err());
         assert!(Evidence { branch: Some(format!("a{}b", char::from(7u8))), ..ev("x", 0) }.normalize().is_err());
         assert_eq!(Evidence { branch: Some("  ".into()), ..ev("x", 0) }.normalize().unwrap().branch, None);
+    }
+
+    #[test]
+    fn link_and_reruns() {
+        let link = |l: &str| Evidence { link: Some(l.into()), ..Default::default() };
+        let e = link(" https://example.com/post/42 ").normalize().unwrap();
+        assert_eq!((e.command.as_str(), e.exit_code, e.passed()), ("", 0, true));
+        assert_eq!(e.link.as_deref(), Some("https://example.com/post/42"));
+        assert!(link(".pathloom/artifacts/UI-03/a.png").normalize().is_ok());
+        for bad in ["../x.png", "/abs.png", "javascript:alert(1)", "C:/x.png"] {
+            assert!(link(bad).normalize().is_err(), "{bad}");
+        }
+        assert!(ev("", 0).normalize().is_err(), "no command and no link");
+        // a missing exit_code is an error, not a pass; with a link it is 0
+        let no_code = |j: &str| serde_json::from_str::<Evidence>(j).unwrap().normalize();
+        assert!(no_code(r#"{"command":"cargo test"}"#).is_err());
+        assert_eq!(no_code(r#"{"command":"cargo test","exit_code":0}"#).unwrap().exit_code, 0);
+        assert_eq!(no_code(r#"{"link":"https://example.com/x"}"#).unwrap().exit_code, 0);
+        assert_eq!(no_code(r#"{"command":"x","exit_code":2}"#).unwrap().exit_code, 2);
+        let rr = |t: &str, a: Option<u32>| Rerun { test: t.into(), result: RerunResult::Pass, attempts: a };
+        let ok = Evidence { reruns: vec![rr(" claims::expiry
+", Some(2))], ..ev("x", 0) }.normalize().unwrap();
+        assert_eq!(ok.reruns[0].test, "claims::expiry");
+        assert!(Evidence { reruns: vec![rr("", None)], ..ev("x", 0) }.normalize().is_err());
+        assert!(Evidence { reruns: vec![rr(&"t".repeat(201), None)], ..ev("x", 0) }.normalize().is_err());
+        assert!(Evidence { reruns: vec![rr("t", Some(0))], ..ev("x", 0) }.normalize().is_err());
+        assert!(Evidence { reruns: vec![rr("t", None); 21], ..ev("x", 0) }.normalize().is_err());
+        assert!(Evidence { reruns: vec![rr("t", None); 20], ..ev("x", 0) }.normalize().is_ok());
+        let j = serde_json::to_value(ev("x", 0)).unwrap();
+        assert!(j.get("reruns").is_none() && j.get("link").is_none() && j.get("run_by_pathloom").is_none());
     }
 }

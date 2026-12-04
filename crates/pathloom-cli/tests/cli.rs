@@ -4,6 +4,13 @@ use serde_json::Value;
 use std::io::Write;
 use std::process::{Command, Output, Stdio};
 
+/// The binary with a fixed language: templates and reports default to the system language.
+fn pathloom_cmd() -> Command {
+    let mut c = Command::new(env!("CARGO_BIN_EXE_pathloom"));
+    c.env("LC_ALL", "en_US.UTF-8");
+    c
+}
+
 struct Proj {
     dir: tempfile::TempDir,
 }
@@ -16,7 +23,7 @@ impl Proj {
     }
 
     fn cmd(&self, args: &[&str]) -> Command {
-        let mut c = Command::new(env!("CARGO_BIN_EXE_pathloom"));
+        let mut c = pathloom_cmd();
         c.arg("--project").arg(self.dir.path()).args(args);
         c
     }
@@ -182,7 +189,7 @@ fn validate_fix_and_exit_code() {
 #[test]
 fn not_a_project() {
     let d = tempfile::tempdir().unwrap();
-    let o = Command::new(env!("CARGO_BIN_EXE_pathloom")).arg("--project").arg(d.path()).args(["--json", "next"]).output().unwrap();
+    let o = pathloom_cmd().arg("--project").arg(d.path()).args(["--json", "next"]).output().unwrap();
     assert_eq!(o.status.code(), Some(1));
     let e: Value = serde_json::from_slice(&o.stderr).unwrap();
     assert_eq!(e["code"], "NOT_FOUND");
@@ -364,7 +371,7 @@ fn skill_install_refuses_overwrite_without_force() {
 #[test]
 fn init_agents_skill() {
     let d = tempfile::tempdir().unwrap();
-    let o = Command::new(env!("CARGO_BIN_EXE_pathloom"))
+    let o = pathloom_cmd()
         .arg("--project")
         .arg(d.path())
         .args(["init", "--agents-skill"])
@@ -379,7 +386,7 @@ fn init_template_and_user_templates() {
     let d = tempfile::tempdir().unwrap();
     let tdir = tempfile::tempdir().unwrap();
     let run = |args: &[&str]| {
-        Command::new(env!("CARGO_BIN_EXE_pathloom"))
+        pathloom_cmd()
             .env("PATHLOOM_TEMPLATES_DIR", tdir.path())
             .arg("--project")
             .arg(d.path())
@@ -398,7 +405,7 @@ fn init_template_and_user_templates() {
     assert!(!run(&["template", "save", "Bad Name"]).status.success());
     let l = n(&run(&["template", "list"]));
     let ids: Vec<&str> = l["templates"].as_array().unwrap().iter().map(|t| t["id"].as_str().unwrap()).collect();
-    assert_eq!(ids, ["product-launch", "book", "renovation", "course", "mine"]);
+    assert_eq!(ids, ["product-launch", "book", "renovation", "course", "content-plan", "research", "test-plan", "design-sprint", "client-project", "software-feature", "mine"]);
     let a = n(&run(&["template", "apply", "mine"]));
     assert_eq!(a["report"]["created"].as_array().unwrap().len(), 8);
 }
@@ -653,15 +660,21 @@ fn second_answer_is_already_decided() {
 }
 
 #[test]
-fn task_done_stores_evidence_branch() {
+fn task_done_run_is_recorded_by_pathloom_not_self_reported() {
     let p = Proj::new();
     p.json(&["stage", "add", "A", "Alpha", "--direct"]);
     p.json(&["task", "add", "A", "one"]);
-    p.json(&["task", "done", "A-01", "--run", "exit 0", "--branch", "feat/x"]);
-    assert_eq!(p.json(&["stage", "show", "A"])["evidence"]["A-01"]["branch"], "feat/x");
-    p.json(&["task", "undo", "A-01"]);
-    let long = "b".repeat(201);
-    assert_eq!(err_json(&p.run(&["--json", "task", "done", "A-01", "--run", "exit 0", "--branch", &long]))["code"], "INVALID_SPEC");
+    // commit, branch and log cannot be given with --run: Pathloom fills them from git and writes the log itself
+    for flag in [["--branch", "feat/x"], ["--commit", "3f2a9c1"], ["--log", "x.log"]] {
+        let o = p.cmd(&["task", "done", "A-01", "--run", "exit 0", flag[0], flag[1]]).current_dir(p.dir.path()).output().unwrap();
+        assert!(!o.status.success(), "{flag:?} must be refused");
+    }
+    let o = p.cmd(&["--json", "task", "done", "A-01", "--run", "echo proof", "--summary", "ok"]).current_dir(p.dir.path()).output().unwrap();
+    assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr));
+    let ev = &p.json(&["stage", "show", "A"])["evidence"]["A-01"];
+    assert_eq!((ev["run_by_pathloom"].as_bool(), ev["summary"].as_str()), (Some(true), Some("ok")));
+    let log = ev["log"].as_str().unwrap();
+    assert!(log.starts_with(".pathloom/checks/") && std::fs::read_to_string(p.dir.path().join(log)).unwrap().contains("proof"));
 }
 
 #[test]
@@ -740,4 +753,111 @@ fn export_import_history_and_revert() {
     let o = p.run(&["--json", "revert", &id]);
     assert!(!o.status.success());
     assert!(String::from_utf8_lossy(&o.stderr).contains("CONFLICT"));
+}
+
+#[test]
+fn gate_run_needs_allow_listed_check() {
+    let p = Proj::new();
+    let spec = "stages:\n  - {id: G, title: Gate, kind: gate, check: \"echo gate-ok\"}\n";
+    let mut c = p.cmd(&["--json", "apply", "-", "--direct"]);
+    c.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped());
+    let mut ch = c.spawn().unwrap();
+    ch.stdin.take().unwrap().write_all(spec.as_bytes()).unwrap();
+    assert!(ch.wait_with_output().unwrap().status.success());
+    let e = err_json(&p.run(&["--json", "gate", "run", "G"]));
+    assert_eq!(e["code"], "FORBIDDEN");
+    assert!(e["message"].as_str().unwrap().contains("pathloom checks add \"echo gate-ok\""), "{e}");
+    p.json(&["checks", "add", "echo gate-ok"]);
+    let o = p.cmd(&["--json", "gate", "run", "G"]).current_dir(p.dir.path()).output().unwrap();
+    assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr));
+}
+
+fn git_in(dir: &std::path::Path, args: &[&str]) -> Option<Output> {
+    Command::new("git").args(["-c", "user.name=t", "-c", "user.email=t@t", "-c", "commit.gpgsign=false"]).args(args).current_dir(dir).output().ok()
+}
+
+#[test]
+fn task_done_link_show_and_export_format() {
+    let p = Proj::new();
+    p.json(&["stage", "add", "A", "Alpha", "--direct"]);
+    p.json(&["task", "add", "A", "post"]);
+    assert!(!p.run(&["task", "done", "A-01", "--summary", "x"]).status.success(), "--summary alone is refused");
+    p.json(&["task", "done", "A-01", "--link", "https://example.com/post/42", "--summary", "published"]);
+    let v = p.json(&["task", "show", "A-01"]);
+    assert_eq!((v["done"].as_bool(), v["evidence"]["link"].as_str()), (Some(true), Some("https://example.com/post/42")));
+    let text = String::from_utf8(p.run(&["task", "show", "A-01"]).stdout).unwrap();
+    assert!(text.contains("[x] A-01 post") && text.contains("proof: https://example.com/post/42"), "{text}");
+    assert!(!p.run(&["task", "show", "A-99"]).status.success());
+    let a = String::from_utf8(p.run(&["export", "--format", "md"]).stdout).unwrap();
+    assert_eq!(a, String::from_utf8(p.run(&["export", "md"]).stdout).unwrap());
+    assert!(a.contains("- [x] post"), "{a}");
+}
+
+#[test]
+fn review_pass_with_open_findings_needs_force() {
+    let p = Proj::new();
+    p.json(&["stage", "add", "A", "Alpha", "--direct"]);
+    p.json(&["task", "add", "A", "one"]);
+    p.json(&["review", "A-01", "--finding", "race"]);
+    let e = err_json(&p.run(&["--json", "review", "A-01", "--pass"]));
+    assert_eq!(e["code"], "OPEN_FINDINGS");
+    assert_eq!(p.json(&["review", "A-01", "--pass", "--force"])["passed"], true);
+}
+
+#[test]
+fn stage_list_in_plan_order_and_blocked_claim_warns_owner_tasks_no_hint() {
+    let p = Proj::new();
+    p.json(&["stage", "add", "ZED", "First", "--direct"]);
+    p.json(&["stage", "add", "ABC", "Second", "--after", "ZED", "--direct"]);
+    p.json(&["task", "add", "ZED", "z"]);
+    p.json(&["task", "add", "ABC", "a"]);
+    let v = p.json(&["stage", "list"]);
+    assert_eq!((v["stages"][0]["key"].as_str(), v["stages"][1]["key"].as_str()), (Some("ZED"), Some("ABC")));
+    let c = p.json(&["task", "claim", "ABC-01"]);
+    assert!(c["warning"].as_str().unwrap().contains("blocked") && c["warning"].as_str().unwrap().contains("ZED"), "{c}");
+    // owner's own stage: no claim hint
+    p.json(&["stage", "add", "OWN", "Mine", "--who", "me", "--direct"]);
+    p.json(&["task", "add", "OWN", "o"]);
+    let o = p.json(&["--author", "claude", "task", "done", "OWN-01"]);
+    assert!(o.get("hint").is_none(), "{o}");
+    let n = p.json(&["next"]);
+    assert!(n["tasks"].as_array().unwrap().iter().any(|t| t["task_id"] == "ZED-01"));
+}
+
+#[test]
+fn bad_depends_names_the_accepted_forms_and_next_shows_soft() {
+    let p = Proj::new();
+    let mut c = p.cmd(&["--json", "apply", "-", "--direct"]);
+    c.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped());
+    let mut ch = c.spawn().unwrap();
+    ch.stdin.take().unwrap().write_all(b"stages:\n  - {id: A, title: A, depends: [[X]]}\n").unwrap();
+    let e = err_json(&{ ch.wait_with_output().unwrap() });
+    assert!(e["message"].as_str().unwrap().contains("{id: AUTH, soft: true}"), "{e}");
+    p.json(&["stage", "add", "API", "Api", "--direct"]);
+    p.json(&["task", "add", "API", "t"]);
+    let spec = "stages:\n  - {id: UI, title: Ui, depends: [{id: API, soft: true}], tasks: [x]}\n";
+    let f = p.dir.path().join("s.yaml");
+    std::fs::write(&f, spec).unwrap();
+    assert!(p.run(&["apply", f.to_str().unwrap(), "--direct"]).status.success());
+    let text = String::from_utf8(p.run(&["next"]).stdout).unwrap();
+    assert!(text.contains("after: API (soft)"), "{text}");
+}
+
+#[test]
+fn auto_commit_switch_commits_project_toml_and_report_md_uk() {
+    let p = Proj::new();
+    if git_in(p.dir.path(), &["init", "-q"]).is_some_and(|o| o.status.success()) {
+        git_in(p.dir.path(), &["config", "user.name", "t"]);
+        git_in(p.dir.path(), &["config", "user.email", "t@t"]);
+        git_in(p.dir.path(), &["config", "commit.gpgsign", "false"]);
+        git_in(p.dir.path(), &["add", "-A"]);
+        git_in(p.dir.path(), &["commit", "-q", "-m", "init"]);
+        let v = p.json(&["git", "auto-commit", "on"]);
+        assert!(v["commit"].is_string(), "{v}");
+        let st = git_in(p.dir.path(), &["status", "--porcelain", "--untracked-files=no"]).unwrap();
+        assert!(st.stdout.is_empty(), "{}", String::from_utf8_lossy(&st.stdout));
+    }
+    let md = String::from_utf8(p.run(&["report", "--md", "--lang", "uk"]).stdout).unwrap();
+    assert!(md.starts_with("Цього тижня: зроблено 0"), "{md}");
+    assert!(String::from_utf8(p.run(&["report"]).stdout).unwrap().starts_with("This week"));
 }

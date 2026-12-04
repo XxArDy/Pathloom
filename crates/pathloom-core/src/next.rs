@@ -21,6 +21,9 @@ pub struct NextTask {
     /// The agent holding a live claim on this task (only ever the caller of `next_tasks_for`).
     #[serde(default)]
     pub claimed_by: Option<String>,
+    /// Soft dependencies of the stage that are not done yet (they do not block, but fresh ones go first).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub soft_pending: Vec<String>,
 }
 
 fn rank(p: Priority) -> u8 {
@@ -42,7 +45,7 @@ impl Project {
         Ok(hash_bytes(&std::fs::read(path)?))
     }
 
-    /// Open tasks of stages that are `ready` or `active`, sorted by priority (high first), due date
+    /// Open tasks of stages that are `ready` or `active`, sorted by priority (high first), tasks without pending soft dependencies, due date
     /// (earliest first, none last), then stage key and file order. For a task with subtasks the open
     /// subtasks are listed. `limit` 0 = no limit. Tasks claimed by anyone are left out.
     pub fn next_tasks(&self, limit: usize) -> Result<Vec<NextTask>> {
@@ -53,13 +56,19 @@ impl Project {
     /// the agent's own claimed tasks come first (`claimed_by` set).
     pub fn next_tasks_for(&self, limit: usize, agent: Option<&str>) -> Result<Vec<NextTask>> {
         let claims = self.claims()?;
-        let stages = self.load_stages()?;
+        let stages = crate::status::plan_sorted(self.load_stages()?);
         let statuses = compute_statuses(&stages);
         let mut out: Vec<NextTask> = Vec::new();
         for s in &stages {
             if !matches!(statuses.get(&s.key), Some(Status::Ready | Status::Active)) {
                 continue;
             }
+            let soft_pending: Vec<String> = s
+                .depends
+                .iter()
+                .filter(|d| d.soft && statuses.get(&d.id) != Some(&Status::Done))
+                .map(|d| d.id.clone())
+                .collect();
             let open = s.tasks.iter().flat_map(|p| {
                 if p.sub.is_empty() { vec![(p, None)] } else { p.sub.iter().map(|x| (x, Some(p.id.as_str()))).collect() }
             });
@@ -81,11 +90,15 @@ impl Project {
                     priority: s.priority,
                     due: s.due.clone(),
                     claimed_by: owner.map(String::from),
+                    soft_pending: soft_pending.clone(),
                 });
             }
         }
         out.sort_by(|a, b| {
-            rank(a.priority).cmp(&rank(b.priority)).then_with(|| match (&a.due, &b.due) {
+            rank(a.priority)
+                .cmp(&rank(b.priority))
+                .then_with(|| a.soft_pending.is_empty().cmp(&b.soft_pending.is_empty()).reverse())
+                .then_with(|| match (&a.due, &b.due) {
                 (Some(x), Some(y)) => x.cmp(y),
                 (Some(_), None) => std::cmp::Ordering::Less,
                 (None, Some(_)) => std::cmp::Ordering::Greater,

@@ -1,9 +1,9 @@
 import { useEffect, useState } from 'react';
 import { useTranslation } from 'react-i18next';
-import { IconFolderOpen, IconPlus, IconClock, IconSparkles, IconX, IconTemplate } from '@tabler/icons-react';
+import { IconFolderOpen, IconPlus, IconClock, IconSparkles, IconX } from '@tabler/icons-react';
 import { useApp } from '../store';
 import { api, errorText, type RecentProject } from '../api';
-import { createProject, openProject } from '../projectActions';
+import { openProject } from '../projectActions';
 import { AppMark } from './AppMark';
 import { TemplateDialog } from './TemplateDialog';
 
@@ -33,8 +33,8 @@ export function StartScreen() {
         <div className="logo big"><AppMark size={34} />Pathloom</div>
         <p className="tagline">{t('start.tagline')}</p>
         <div className="start-actions">
-          <button className="btn pri lg" onClick={() => run(createProject)}><IconPlus size={18} />{t('start.newProject')}</button>
-          <button className="btn lg" onClick={() => setTpl(true)}><IconTemplate size={18} />{t('tpl.new')}</button>
+          {/* Templates first: the picker also has the blank project. */}
+          <button className="btn pri lg" onClick={() => setTpl(true)}><IconPlus size={18} />{t('start.newProject')}</button>
           <button className="btn lg" onClick={() => run(() => openProject())}><IconFolderOpen size={18} />{t('start.openFolder')}</button>
           <button className="btn lg" onClick={() => run(async () => enterProject(await api.demoOpen(i18n.language)))}><IconSparkles size={18} />{t('start.demo')}</button>
         </div>

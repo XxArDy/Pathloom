@@ -29,10 +29,16 @@ impl Project {
     /// `depends` of other stages, cards on every board and live claims. Fails when `new` is taken or invalid.
     /// Files are written first and the old stage file is removed last, so a failure leaves the old key working.
     pub fn rename_stage_key(&self, old: &str, new: &str) -> Result<Stage> {
+        self.rename_stage_key_files(old, new).map(|(s, _)| s)
+    }
+
+    /// Like [`Project::rename_stage_key`], plus every file the rename touched (project-relative): the new stage file,
+    /// the old (deleted) one, other stages' `depends` and boards. For the log and auto-commit.
+    pub fn rename_stage_key_files(&self, old: &str, new: &str) -> Result<(Stage, Vec<String>)> {
         check_key(old)?;
         check_key(new)?;
         if old == new {
-            return self.load_stage(old);
+            return Ok((self.load_stage(old)?, vec![]));
         }
         let _lock = self.lock_plan()?;
         if self.stage_path(new).exists() {
@@ -95,7 +101,13 @@ impl Project {
         }
         self.rename_claims(old, new);
         std::fs::remove_file(self.stage_path(old))?;
-        Ok(stage)
+        let plan = self.config.plan_dir.trim_end_matches('/');
+        let files = [self.stage_rel_path(new), self.stage_rel_path(old)]
+            .into_iter()
+            .chain(others.iter().map(|s| self.stage_rel_path(&s.key)))
+            .chain(boards.iter().map(|(n, _)| format!("{plan}/boards/{n}.board.json")))
+            .collect();
+        Ok((stage, files))
     }
 }
 

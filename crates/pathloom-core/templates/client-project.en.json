@@ -1,0 +1,120 @@
+{
+  "stages": [
+    {
+      "id": "BRIEF",
+      "title": "Brief and estimate",
+      "description": "What the client needs, how long it takes, how much it costs.",
+      "who": "both",
+      "priority": "high",
+      "tasks": [
+        "Meet the client and write down the needs",
+        "List deliverables and what is not included",
+        "Estimate time and price",
+        "Write the proposal with the schedule"
+      ]
+    },
+    {
+      "id": "APPROVAL",
+      "title": "Client approval",
+      "description": "Nothing starts until the client confirms scope and price. Who: me / owner tag.",
+      "who": "human:client",
+      "priority": "high",
+      "depends": [
+        "BRIEF"
+      ],
+      "tasks": [
+        "Send the proposal to the client",
+        "Answer the client questions",
+        "Get written approval of scope and price",
+        "Receive the prepayment or sign the contract"
+      ]
+    },
+    {
+      "id": "DESIGN",
+      "title": "Concept",
+      "description": "The first stage of delivery: the plan the client sees.",
+      "who": "both",
+      "depends": [
+        "APPROVAL"
+      ],
+      "tasks": [
+        "Prepare the first concept or structure",
+        "Show the concept to the client",
+        "Collect the client feedback",
+        "Fix the final direction"
+      ]
+    },
+    {
+      "id": "BUILD",
+      "title": "Main work",
+      "description": "The core of the project.",
+      "who": "both",
+      "priority": "high",
+      "depends": [
+        "DESIGN"
+      ],
+      "tasks": [
+        "Do the main part of the work",
+        "Show progress to the client weekly",
+        "Handle change requests, and note any extra cost",
+        "Prepare materials for delivery"
+      ]
+    },
+    {
+      "id": "REVIEW",
+      "title": "Client review",
+      "description": "The client checks the result.",
+      "who": "me",
+      "priority": "high",
+      "depends": [
+        "BUILD"
+      ],
+      "tasks": [
+        "Deliver the result to the client",
+        "Collect the client comments in one list",
+        "Fix the comments within the agreed rounds",
+        "Get written acceptance"
+      ]
+    },
+    {
+      "id": "INVOICE",
+      "title": "Invoice and report",
+      "description": "Close the project and get paid.",
+      "kind": "milestone",
+      "who": "me",
+      "depends": [
+        "REVIEW"
+      ],
+      "tasks": [
+        "Send the invoice",
+        "Write a short final report",
+        "Hand over files and access",
+        "Ask the client for a review",
+        "Archive the project"
+      ]
+    }
+  ],
+  "frames": [
+    {
+      "name": "Agree",
+      "members": [
+        "BRIEF",
+        "APPROVAL"
+      ]
+    },
+    {
+      "name": "Deliver",
+      "members": [
+        "DESIGN",
+        "BUILD"
+      ]
+    },
+    {
+      "name": "Close",
+      "members": [
+        "REVIEW",
+        "INVOICE"
+      ]
+    }
+  ]
+}

@@ -1,0 +1,121 @@
+{
+  "stages": [
+    {
+      "id": "BRIEF",
+      "title": "Brief",
+      "description": "The task, the audience and the limits.",
+      "who": "me",
+      "priority": "high",
+      "tasks": [
+        "Write the goal and the audience",
+        "List requirements and constraints",
+        "Collect brand rules and fonts",
+        "Agree the deadline and the deliverables"
+      ]
+    },
+    {
+      "id": "REFS",
+      "title": "References and moodboard",
+      "description": "Examples that set the direction.",
+      "who": "both",
+      "depends": [
+        "BRIEF"
+      ],
+      "tasks": [
+        "Collect 15-20 references",
+        "Build a moodboard",
+        "Note what to take from each reference",
+        "Agree the style direction"
+      ]
+    },
+    {
+      "id": "VARIANTS",
+      "title": "Three variants",
+      "description": "Three different directions. The owner picks one; the other two are archived.",
+      "who": "both",
+      "priority": "high",
+      "depends": [
+        "REFS"
+      ],
+      "tasks": [
+        "Sketch variant A",
+        "Sketch variant B",
+        "Sketch variant C",
+        "Present the three variants to the owner",
+        "Owner picks one variant",
+        "Archive the other two"
+      ]
+    },
+    {
+      "id": "MOCKUPS",
+      "title": "Mockups",
+      "description": "The chosen variant, in full detail. Proof: before and after screenshots.",
+      "who": "both",
+      "priority": "high",
+      "depends": [
+        "VARIANTS"
+      ],
+      "tasks": [
+        "Build the key screens or pages",
+        "Build states: empty, error, loading",
+        "Make a version for mobile",
+        "Attach before and after screenshots as proof",
+        "Prepare a clickable prototype"
+      ]
+    },
+    {
+      "id": "REVIEW",
+      "title": "Design review",
+      "description": "Findings are collected and fixed.",
+      "who": "me",
+      "depends": [
+        "MOCKUPS"
+      ],
+      "tasks": [
+        "Walk through the mockups with the team",
+        "Record findings: what, where, how serious",
+        "Fix the important findings",
+        "Get the final approval"
+      ]
+    },
+    {
+      "id": "HANDOFF",
+      "title": "Handoff",
+      "description": "Everything the developers need.",
+      "kind": "milestone",
+      "who": "both",
+      "depends": [
+        "REVIEW"
+      ],
+      "tasks": [
+        "Name layers and organize files",
+        "Export assets and icons",
+        "Write specs: sizes, colors, spacing",
+        "Share the files with the developers"
+      ]
+    }
+  ],
+  "frames": [
+    {
+      "name": "Discover",
+      "members": [
+        "BRIEF",
+        "REFS"
+      ]
+    },
+    {
+      "name": "Explore",
+      "members": [
+        "VARIANTS",
+        "MOCKUPS"
+      ]
+    },
+    {
+      "name": "Refine and hand off",
+      "members": [
+        "REVIEW",
+        "HANDOFF"
+      ]
+    }
+  ]
+}

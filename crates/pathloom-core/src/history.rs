@@ -81,7 +81,7 @@ impl Project {
     }
 
     /// `rel` is a relative `/`-separated path inside `plan_dir`: no `..`, root, drive, `\` or `:` (Windows streams).
-    fn is_plan_rel(&self, rel: &str) -> bool {
+    pub fn is_plan_rel(&self, rel: &str) -> bool {
         let p = Path::new(rel);
         !rel.contains(['\\', ':', '\0'])
             && p.components().all(|c| matches!(c, std::path::Component::Normal(_)))

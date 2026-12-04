@@ -1,6 +1,6 @@
 import { useEffect, useMemo } from 'react';
 import { useTranslation } from 'react-i18next';
-import { IconX, IconMap, IconPlayerPlay, IconLock, IconLayoutBoard, IconListDetails, IconFocus2, IconChartDonut, IconSparkles, IconInbox, IconCalendarEvent, IconTimeline, IconPlus } from '@tabler/icons-react';
+import { IconX, IconMap, IconPlayerPlay, IconHourglassEmpty, IconLayoutBoard, IconListDetails, IconFocus2, IconChartDonut, IconInbox, IconCalendarEvent, IconTimeline, IconPlus } from '@tabler/icons-react';
 import { useApp } from '../store';
 import { Sidebar } from './Sidebar';
 import { CanvasView } from './CanvasView';
@@ -8,6 +8,7 @@ import { Inspector } from './Inspector';
 import { ListView } from './ListView';
 import { SettingsDialog } from './SettingsDialog';
 import { ProposalsDialog } from './ProposalsDialog';
+import { EmptyBoard } from './EmptyBoard';
 import { InboxDialog } from './InboxDialog';
 import { AgentBanner } from './AgentBanner';
 import { ActiveAgents, GitBadge, UsageMeter } from './LiveBits';
@@ -59,7 +60,7 @@ function StatusBar() {
   return (
     <div className="status">
       <span><IconPlayerPlay size={13} className="ac" />{t('statusbar.ready', { count: ready })}</span>
-      <span><IconLock size={13} />{t('statusbar.blocked', { count: blocked })}</span>
+      {blocked > 0 && <span><IconHourglassEmpty size={13} />{t('statusbar.blocked', { count: blocked })}</span>}
       <span className="grow" />
       <span className={save.kind === 'error' ? 'bad' : ''}>
         {save.kind === 'saved' ? t('statusbar.saved') : save.kind === 'saving' ? t('statusbar.saving') : t('statusbar.saveError', { message: save.message })}
@@ -70,7 +71,8 @@ function StatusBar() {
 
 export function Workspace() {
   const { t } = useTranslation();
-  const { project, activeBoard, selectedStage, error, view, proposals, inbox, set } = useApp();
+  const { project, activeBoard, selectedStage, error, view, proposals, inbox, simple, set } = useApp();
+  const waiting = inbox.length + proposals.length;
   const keys = effectiveKeymap(useKeys((s) => s.overrides));
 
   const handlers = useMemo(() => ({
@@ -102,8 +104,8 @@ export function Workspace() {
         <div className="crumbs">
           {project?.name} <span className="sep">/</span> <b>{activeBoard ?? ''}</b>
           <ActiveAgents />
-          <GitBadge />
-          <UsageMeter />
+          {!simple && <GitBadge />}
+          {!simple && <UsageMeter />}
           <div className="views" role="tablist">
             <button role="tab" aria-selected={view === 'board'} className={`btn sm ${view === 'board' ? 'on' : ''}`} title={t('views.board')} onClick={() => set({ view: 'board' })}><IconLayoutBoard size={14} /><span className="lbl">{t('views.board')}</span></button>
             <button role="tab" aria-selected={view === 'list'} className={`btn sm ${view === 'list' ? 'on' : ''}`} title={t('views.list')} onClick={() => set({ view: 'list' })}><IconListDetails size={14} /><span className="lbl">{t('views.list')}</span></button>
@@ -112,20 +114,19 @@ export function Workspace() {
             <button role="tab" aria-selected={view === 'timeline'} className={`btn sm ${view === 'timeline' ? 'on' : ''}`} title={t('views.timeline')} onClick={() => set({ view: 'timeline' })}><IconTimeline size={14} /><span className="lbl">{t('views.timeline')}</span></button>
           </div>
           <button className="btn sm" title={`${t('people.quick.title')} (${label('app.quickAdd', keys)})`} onClick={() => set({ peopleDialog: 'quickAdd' })}><IconPlus size={14} /><span className="lbl">{t('people.quick.button')}</span></button>
-          {proposals.length > 0 && (
-            <button className="btn sm pri" onClick={() => set({ proposalsOpen: true })}><IconSparkles size={14} />{t('proposals.button', { count: proposals.length })}</button>
-          )}
-          {inbox.length > 0 && (
-            <button className="btn sm pri" onClick={() => set({ inboxOpen: true })}><IconInbox size={14} />{t('inbox.button', { count: inbox.length })}</button>
-          )}
+          {/* The one place for approvals, decisions, proposals and owner tasks; filled only when something waits. */}
+          <button className={`btn sm waiting ${waiting ? 'pri' : ''}`} title={t('inbox.hint', { count: waiting })} aria-label={t('inbox.button', { count: waiting })} onClick={() => set({ inboxOpen: true })}>
+            <IconInbox size={14} /><span className="lbl">{t('inbox.title')}</span>{waiting > 0 && <span className="count">{waiting}</span>}
+          </button>
         </div>
+        <AgentBanner />
         <div className="area">
           {activeBoard ? <CanvasView key={activeBoard} /> : null}
           {view === 'list' && <div className="overlay-page"><ListView /></div>}
           {view === 'overview' && <div className="overlay-page"><OverviewView /></div>}
           {view === 'agenda' && <div className="overlay-page"><AgendaView /></div>}
           {view === 'timeline' && <div className="overlay-page"><TimelineView /></div>}
-          <AgentBanner />
+          {view === 'board' && <EmptyBoard />}
           {error && (
             <div className="toast" role="alert" onClick={() => set({ error: null })}>{error}</div>
           )}

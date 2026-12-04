@@ -1,0 +1,107 @@
+{
+  "stages": [
+    {
+      "id": "SPEC",
+      "title": "Spec",
+      "description": "What the feature does and how we know it works.",
+      "who": "both",
+      "priority": "high",
+      "tasks": [
+        "Describe the problem and the user",
+        "Write acceptance criteria",
+        "List edge cases and what is out of scope",
+        "Sketch the design: data, API, screens"
+      ]
+    },
+    {
+      "id": "IMPL",
+      "title": "Implementation",
+      "description": "The code of the feature.",
+      "who": "ai",
+      "priority": "high",
+      "depends": [
+        "SPEC"
+      ],
+      "tasks": [
+        "Create a branch",
+        "Implement the core logic",
+        "Implement the interface or the API",
+        "Handle errors and edge cases",
+        "Update the docs"
+      ]
+    },
+    {
+      "id": "TESTS",
+      "title": "Tests",
+      "description": "The gate passes only when the check command passes.",
+      "kind": "gate",
+      "who": "ai",
+      "priority": "high",
+      "depends": [
+        "IMPL"
+      ],
+      "tasks": [
+        "Write unit tests for the new logic",
+        "Write a test for each acceptance criterion",
+        "Add a regression test for each fixed bug",
+        "Run the whole test suite"
+      ],
+      "check": "npm test"
+    },
+    {
+      "id": "REVIEW",
+      "title": "Code review",
+      "description": "Rounds of review until the reviewer approves.",
+      "who": "both",
+      "priority": "high",
+      "depends": [
+        "TESTS"
+      ],
+      "tasks": [
+        "Open a pull request with a clear description",
+        "Review round 1: fix the comments",
+        "Review round 2: recheck the changes",
+        "Get approval from the reviewer"
+      ]
+    },
+    {
+      "id": "RELEASE",
+      "title": "Release",
+      "description": "The feature reaches users.",
+      "kind": "milestone",
+      "who": "me",
+      "depends": [
+        "REVIEW"
+      ],
+      "tasks": [
+        "Merge to the main branch",
+        "Update the changelog and the version",
+        "Deploy and check it works",
+        "Announce the feature",
+        "Watch errors for the first day"
+      ]
+    }
+  ],
+  "frames": [
+    {
+      "name": "Define",
+      "members": [
+        "SPEC",
+        "IMPL"
+      ]
+    },
+    {
+      "name": "Build",
+      "members": [
+        "TESTS",
+        "REVIEW"
+      ]
+    },
+    {
+      "name": "Check and ship",
+      "members": [
+        "RELEASE"
+      ]
+    }
+  ]
+}

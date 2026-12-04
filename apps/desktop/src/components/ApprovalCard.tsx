@@ -7,7 +7,7 @@ import { alreadyDecided, api, errorText, fileUrl, isImageFile } from '../api';
 import { refreshInbox } from '../agentSync';
 import { agentText, ago } from '../agents';
 import { useApp } from '../store';
-import i18n from '../i18n';
+import i18n, { fmtDateTime } from '../i18n';
 import { appendText, useDictation } from '../voice';
 
 const REASONS = ['off-theme', 'duplicate', 'quality', 'scale', 'wrong-place'] as const;
@@ -25,7 +25,7 @@ function useOwnerCall() {
       const d = alreadyDecided(e);
       if (!d) { set({ error: errorText(e) }); return; }
       // First answer wins: show who decided and refresh the view instead of a raw error.
-      set({ error: i18n.t('approval.alreadyDecided', { by: d.by, at: new Date(d.at).toLocaleString() }) });
+      set({ error: i18n.t('approval.alreadyDecided', { by: d.by, at: fmtDateTime(d.at) }) });
       try { setStages(await api.stagesList()); await refreshInbox(); } catch { /* the watcher refreshes later */ }
     } finally { setBusy(false); }
   };
@@ -43,6 +43,7 @@ export function Lightbox({ src, onClose }: { src: string; onClose: () => void })
   return (
     <div className="lightbox" role="dialog" aria-modal="true" aria-label={t('approval.preview')} onClick={onClose}>
       <img src={src} alt="" />
+      <button className="lightbox-x" autoFocus aria-label={t('inspector.close')} title={t('inspector.close')} onClick={onClose}><IconX size={18} /></button>
     </div>
   );
 }
@@ -192,6 +193,7 @@ export function DecisionBox({ stage, taskId }: { stage: StageView; taskId: strin
   const answer = (c: string) => void run(api.decisionAnswer(taskId, c));
   return (
     <div className="appr">
+      <div className="i-h"><span>{t('decision.title')}</span></div>
       <p className="dec-q">{d.question}</p>
       {d.asked_by && <p className="muted small">{t('decision.askedBy', { who: agentText(d.asked_by, agents) })}</p>}
       {d.choice != null ? (
@@ -202,8 +204,8 @@ export function DecisionBox({ stage, taskId }: { stage: StageView; taskId: strin
       ) : null}
       <div className="dec-opts">
         {d.options.map((o, i) => (
-          <button key={o.label} className={`dec-opt ${i === d.recommended ? 'rec' : ''} ${d.choice === o.label ? 'chosen' : ''}`} disabled={busy} onClick={() => answer(o.label)}>
-            <b>{o.label}</b>{i === d.recommended && <span className="rec-tag">{t('decision.recommended')}</span>}
+          <button key={o.label} className={`dec-opt ${d.choice === o.label ? 'chosen' : ''}`} aria-pressed={d.choice === o.label} disabled={busy} onClick={() => answer(o.label)}>
+            <span className="dec-top"><b>{o.label}</b>{i === d.recommended && <span className="rec-tag">{t('decision.recommended')}</span>}</span>
             {o.description && <span className="muted small">{o.description}</span>}
           </button>
         ))}

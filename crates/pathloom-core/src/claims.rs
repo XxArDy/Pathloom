@@ -19,6 +19,8 @@ pub const MAX_CLAIM_TTL_SECS: u64 = 8 * 3600;
 pub const SILENT_AFTER_SECS: i64 = 10 * 60;
 /// No heartbeat for this long: the claim is shown as stale (the agent is probably gone).
 pub const STALE_AFTER_SECS: i64 = 30 * 60;
+/// A keep-alive newer than this means the client is connected right now.
+pub const CONNECTED_WITHIN_SECS: i64 = 3 * 60;
 
 const CLAIMS_FILE: &str = ".pathloom/claims.json";
 const GITIGNORE: &str = ".pathloom/.gitignore";
@@ -51,6 +53,13 @@ pub struct Claim {
     /// Worktree folder of the work, up to 500 characters.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub worktree: Option<String>,
+    /// Last keep-alive from a live MCP connection (see [`Project::keep_alive`]). Does not count as a heartbeat.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub alive_at: Option<String>,
+    /// Id of the MCP connection that made the claim (random per server process). Only that connection keeps the
+    /// claim alive: a crashed session's claim runs out instead of living on under a reused agent name.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub conn: Option<String>,
 }
 
 /// Optional delegation details of a claim.
@@ -60,6 +69,8 @@ pub struct Delegation {
     pub parent: Option<String>,
     pub branch: Option<String>,
     pub worktree: Option<String>,
+    /// MCP connection id (see [`Claim::conn`]); `None` for claims made from the CLI or the app.
+    pub conn: Option<String>,
 }
 
 /// One line, trimmed, at most `max` characters; empty is `None`.
@@ -74,9 +85,15 @@ fn field(name: &str, v: &Option<String>, max: usize) -> Result<Option<String>> {
 }
 
 impl Claim {
-    /// No heartbeat for [`STALE_AFTER_SECS`] at time `now` (unix seconds).
+    /// No heartbeat and no keep-alive for [`STALE_AFTER_SECS`] at time `now` (unix seconds).
     pub fn is_stale(&self, now: i64) -> bool {
-        self.last_seen() < format_secs(now - STALE_AFTER_SECS).as_str()
+        let seen = self.alive_at.as_deref().map_or(self.last_seen(), |a| a.max(self.last_seen()));
+        seen < format_secs(now - STALE_AFTER_SECS).as_str()
+    }
+
+    /// The MCP connection of the agent kept this claim alive within the last [`CONNECTED_WITHIN_SECS`].
+    pub fn is_connected(&self, now: i64) -> bool {
+        self.alive_at.as_deref().is_some_and(|a| a >= format_secs(now - CONNECTED_WITHIN_SECS).as_str())
     }
 
     /// Last sign of life: `heartbeat_at`, else `at`.
@@ -119,12 +136,16 @@ pub struct ClaimView {
     pub branch: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub worktree: Option<String>,
+    /// The agent's MCP connection is open (keep-alive within 3 minutes when the view was built).
+    #[serde(default)]
+    pub connected: bool,
 }
 
 impl ClaimView {
     fn of(c: &Claim, now: i64) -> Self {
         ClaimView {
             stale: c.is_stale(now),
+            connected: c.is_connected(now),
             by: c.by.clone(),
             parent: c.parent.clone(),
             branch: c.branch.clone(),
@@ -267,11 +288,12 @@ impl Project {
         deleg: &Delegation,
         now: i64,
     ) -> Result<Claim> {
-        let (by, dparent, branch, worktree) = (
+        let (by, dparent, branch, worktree, conn) = (
             field("by", &deleg.by, 64)?,
             field("parent", &deleg.parent, 64)?,
             field("branch", &deleg.branch, 200)?,
             field("worktree", &deleg.worktree, 500)?,
+            field("conn", &deleg.conn, 64)?,
         );
         let session = session.cloned().map(SessionRef::normalize).transpose()?;
         let agent = agent.trim();
@@ -322,12 +344,15 @@ impl Project {
             parent: dparent,
             branch,
             worktree,
+            alive_at: None,
+            conn,
         };
         if let Some(old) = claims.iter().find(|c| c.task_id == task_id && c.agent == agent) {
             claim.by = claim.by.or_else(|| old.by.clone());
             claim.parent = claim.parent.or_else(|| old.parent.clone());
             claim.branch = claim.branch.or_else(|| old.branch.clone());
             claim.worktree = claim.worktree.or_else(|| old.worktree.clone());
+            claim.alive_at.clone_from(&old.alive_at);
         }
         claims.retain(|c| c.task_id != task_id);
         claims.push(claim.clone());
@@ -377,6 +402,33 @@ impl Project {
     /// a `task_id` the agent does not hold fails with [`Error::NotFound`].
     pub fn heartbeat(&self, agent: &str, task_id: Option<&str>, note: Option<&str>) -> Result<Vec<Claim>> {
         self.heartbeat_inner(agent, task_id, note, true, now_secs())
+    }
+
+    /// The MCP connection `conn` is open: set `alive_at = now` on the claims made through it and keep them for at
+    /// least another default TTL. `heartbeat_at` is not touched, so a silent agent stays visible as silent.
+    /// Claims of other connections (or of the CLI) are never touched. Returns how many claims were touched.
+    pub fn keep_alive(&self, conn: &str) -> Result<usize> {
+        self.keep_alive_at(conn, now_secs())
+    }
+
+    pub(crate) fn keep_alive_at(&self, conn: &str, now: i64) -> Result<usize> {
+        let now_s = format_secs(now);
+        let keep_until = format_secs(now.saturating_add(i64::try_from(DEFAULT_CLAIM_TTL_SECS).unwrap_or(1800)));
+        let _lock = self.lock_claims()?;
+        let all = self.read_claims_raw();
+        let mut claims = Self::live(all.clone(), &now_s);
+        let mut touched = 0;
+        for c in claims.iter_mut().filter(|c| c.conn.as_deref() == Some(conn)) {
+            c.alive_at = Some(now_s.clone());
+            if c.expires_at < keep_until {
+                c.expires_at.clone_from(&keep_until);
+            }
+            touched += 1;
+        }
+        if touched > 0 || claims.len() != all.len() {
+            self.write_claims(claims)?;
+        }
+        Ok(touched)
     }
 
     /// Best effort after any logged action of `agent`: mark its claims alive (no TTL change, never fails).
@@ -559,9 +611,35 @@ mod tests {
     }
 
     #[test]
+    fn keep_alive_extends_but_is_not_a_heartbeat() {
+        let (_d, p) = setup();
+        let d = Delegation { conn: Some("conn-1".into()), ..Default::default() };
+        let c = p.claim_inner("A-01", "claude", 120, "", None, &d, T0).unwrap();
+        assert!(!c.is_connected(T0) && c.alive_at.is_none() && c.conn.as_deref() == Some("conn-1"));
+        // a claim of the same agent name made from the CLI (no connection) is not kept alive
+        p.claim_task_at("A-02", "claude", 120, "", T0).unwrap();
+        assert_eq!(p.keep_alive_at("conn-2", T0 + 60).unwrap(), 0, "other connections are untouched");
+        assert_eq!(p.keep_alive_at("conn-1", T0 + 60).unwrap(), 1);
+        assert!(p.read_claims_raw().iter().find(|c| c.task_id == "A-02").unwrap().alive_at.is_none(), "same name, no conn");
+        p.release_task_at("A-02", "claude", false, T0 + 61).unwrap();
+        let k = &p.read_claims_raw()[0];
+        assert_eq!(k.alive_at.as_deref(), Some(format_secs(T0 + 60).as_str()));
+        assert_eq!(k.heartbeat_at.as_deref(), Some(format_secs(T0).as_str()), "heartbeat untouched: silence stays visible");
+        assert_eq!(k.expires_at, format_secs(T0 + 60 + 1800));
+        assert!(k.is_silent(T0 + SILENT_AFTER_SECS + 1));
+        // connected = keep-alive within 3 minutes; stale counts the keep-alive
+        assert!(k.is_connected(T0 + 60 + CONNECTED_WITHIN_SECS) && !k.is_connected(T0 + 60 + CONNECTED_WITHIN_SECS + 1));
+        assert!(!k.is_stale(T0 + 60 + STALE_AFTER_SECS) && k.is_stale(T0 + 60 + STALE_AFTER_SECS + 1));
+        assert!(ClaimView::of(k, T0 + 90).connected);
+        // renewing the claim keeps alive_at
+        let r = p.claim_task_at("A-01", "claude", 120, "", T0 + 100).unwrap();
+        assert_eq!(r.alive_at.as_deref(), Some(format_secs(T0 + 60).as_str()));
+    }
+
+    #[test]
     fn delegation_round_trip_stale_and_old_files() {
         let (d, p) = setup();
-        let dg = Delegation { by: Some(" opus ".into()), parent: Some("lead".into()), branch: Some("feat/x".into()), worktree: None };
+        let dg = Delegation { by: Some(" opus ".into()), parent: Some("lead".into()), branch: Some("feat/x".into()), ..Default::default() };
         let c = p.claim_inner("A-01", "claude", 60, "", None, &dg, T0).unwrap();
         assert_eq!((c.by.as_deref(), c.parent.as_deref(), c.branch.as_deref(), c.worktree.as_deref()), (Some("opus"), Some("lead"), Some("feat/x"), None));
         assert_eq!(p.read_claims_raw()[0], c);
@@ -594,6 +672,6 @@ mod tests {
         std::fs::write(&gi, "cache/").unwrap(); // old project, no trailing newline
         p.claim_task("A-01", "claude", 60, "").unwrap();
         p.claim_task("A-01", "claude", 60, "").unwrap();
-        assert_eq!(std::fs::read_to_string(&gi).unwrap(), "cache/\nproposals/\nlog/\nclaims.json\nclaims.lock\nplan.lock\nhistory/\nowner-queue.jsonl\ntelegram.json\n");
+        assert_eq!(std::fs::read_to_string(&gi).unwrap(), "cache/\nproposals/\nlog/\nclaims.json\nclaims.lock\nplan.lock\nhistory/\nowner-queue.jsonl\ntelegram.json\nchecks/\nartifacts/\nlocal.toml\nruns.jsonl\n");
     }
 }

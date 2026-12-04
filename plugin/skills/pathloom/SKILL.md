@@ -58,14 +58,21 @@ frames:
    - Notes and files for one task: `apply` → `stages: [{id, task_notes: {AUTH-02: "Use PKCE"}, task_files_add: {AUTH-02: [docs/auth.md]}}]`. The user opens a task in the app and sees its note, files and history.
    - List hand-off files of a stage (spec, plan, review notes) with `apply` → `stages: [{id, artifacts_add: [specs/auth/spec.md]}]`. A hand-off is an artifact, not a retelling: write the file, then link it.
    - Gate stages (`kind: gate`, with `check: npm test`) are done only when the check passes: run the command, then `set_gate {key, evidence}`.
-   - Optional: `report_usage {tokens_in, tokens_out, cost_usd?, stage?}` so the user sees spending per stage and agent.
    - Need the user to look at work (a screenshot, a design)? `request_approval {task_id, files?, note?}`: the task waits in review. Read `get_approvals`: a `rejected` entry has `reasons` and `comment` (also on the stage); fix and request again. Only the user approves. With `require_approval` on, `set_task done` returns `{"state": "review"}` instead of closing the task. While a task waits, read the stage comments (`get_stage`): the user may write `<ID>: <message>` there from the app.
    - Need a choice from the user? `ask_decision {task_id, question, options: [{label, description?}], recommended?}`, then read the answer in `list_decisions` (`choice`) or `get_stage`. Do not guess while it is open.
    - Optional: `report_usage {tokens_in?, tokens_out?, cost_usd?, stage?, task_id?, model?, percent_weekly?, resets_at?}` so the user sees spending per stage, model and agent, and your weekly limit (`percent_weekly` 0-100).
    - Delegated work: `claim_task {task_id, by?, parent?, branch?, worktree?}` (who really works, who delegated, where). Report delivery with `set_task_status {task_id, status: claimed|pushed|merged|verified|accepted, branch?, sha?, evidence?}` (sha 7-40 hex, evidence = up to 10 paths/links); it also counts as a heartbeat. A claim without heartbeat for 30 min shows as stale.
    - `evidence.commit` (sha) ties a check to its commit. `list_commits {stage?, limit?}` / `pathloom commits` lists commits whose subject starts with a stage or task id (`AUTH-02: ...`).
    - Leave short notes with `add_comment` — the user reads them on the card.
-   - `activity` shows what other agents and the user did recently. Read it when you start a session.
+   - **Session start:** `resume` (one call: your claims, recent actions, `next`, what waits for the owner) instead of `project_info` + `activity` + `next`.
+   - **Prove it with a command Pathloom runs:** if the command is in the project's allow-list (the owner's machine-local `.pathloom/local.toml`), call `run_check {command, task_id, fail_stage?}` instead of sending your own `evidence`: exit 0 closes the task, a failure leaves it open (and adds a `Fix:` task in `fail_stage`). Other commands get `FORBIDDEN`: tell the user to run `pathloom checks add "<cmd>"`; never edit the list. A gate's `check` text is not trusted either: `pathloom gate run` refuses a command that is not on the list. `review_task passed: true` is refused while findings are open (never use `force` unless the owner says so). Without a shell command, close non-code tasks with `pathloom task done ID --link URL`. Reruns that passed: `evidence.reruns: [{test, result: pass|fail, attempts?}]`.
+   - **Proof without a command** (post, design, doc): `evidence: {link}` with an http(s) link or a project path to a screenshot.
+   - **Review:** `review_task {task_id, findings?: [{text, severity: high|med|low}], fixed?: [ids], passed?}`. New findings open a round; mark fixed ids; `passed: true` ends it (not on a task you hold the claim on: another agent or the owner passes it).
+   - **UI tasks:** `add_artifact {task_id, path, label?: before|after, theme?: dark|light, caption?}` (png, jpg, webp, gif up to 10 MiB).
+   - **Commits:** put the task id in the subject: `Fix race (WIRE-04)`; `list_commits {task}` finds them and evidence takes the newest one.
+   - **Soft deps:** `next` returns `soft_pending` (soft dependencies not done); prefer tasks without it.
+   - Claims made through your MCP connection stay alive while it is open. In a linked `git worktree` the tools use the main checkout's plan and `claim_task` records your worktree.
+   - `pathloom mcp --tools core` serves 14 tools; with a shell you can use `pathloom --json ...` instead of MCP. `report {days}` summarizes progress for the owner.
 4. Keep `branch` on a stage in sync with the git branch you work on (`apply` with `branch: feat/x`).
 5. Run `validate` after larger edits.
 
@@ -128,4 +135,4 @@ pathloom validate
 
 Share a card with the user as a link: `make_link {id}` (MCP) or `pathloom deeplink AUTH-01` gives `pathloom://open?project=...&stage=AUTH&task=AUTH-01`; it opens the app on that card.
 
-Errors are structured: `NOT_FOUND`, `CYCLE`, `DUPLICATE_KEY`, `CONFLICT`, `INVALID_SPEC`, `READ_ONLY`, `OUT_OF_PROJECT`, `EVIDENCE_REQUIRED`, `CHECK_FAILED`.
+Errors are structured: `NOT_FOUND`, `CYCLE`, `DUPLICATE_KEY`, `CONFLICT`, `INVALID_SPEC`, `READ_ONLY`, `OUT_OF_PROJECT`, `EVIDENCE_REQUIRED`, `CHECK_FAILED`, `FORBIDDEN`.

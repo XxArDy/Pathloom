@@ -5,6 +5,9 @@ import { open, save } from '@tauri-apps/plugin-dialog';
 import { api, errorText, type ExportFormat, type HistoryRow, type ImportFormat, type ImportPreview, type QuickDraft } from '../api';
 import { useApp } from '../store';
 import { localDate } from '../reminders';
+import { actionText } from '../agents';
+import { fmtDateTime } from '../i18n';
+import { DateField } from './DateField';
 
 type Msg = { bad: boolean; text: string } | null;
 
@@ -89,7 +92,7 @@ function QuickAdd({ close }: { close: () => void }) {
               </select>
             </dd>
             <dt>{t('people.quick.fDue')}</dt>
-            <dd><input type="date" value={due} onChange={(e) => setDue(e.target.value)} /></dd>
+            <dd><DateField value={due} label={t('people.quick.fDue')} onChange={setDue} /></dd>
             {draft.who && <><dt>{t('people.quick.fWho')}</dt><dd>{draft.who} <span className="muted">({t('people.quick.whoNote')})</span></dd></>}
           </dl>
         )}
@@ -194,9 +197,12 @@ function ImportDialog({ close }: { close: () => void }) {
   );
 }
 
+/** Stage keys of the plan files a change touched (plan/stages/AUTH.md → AUTH). */
+const stageKeys = (files: string[]) => files.map((f) => /stages[\\/]([^\\/]+)\.md$/i.exec(f)?.[1]).filter((k): k is string => !!k);
+
 function HistoryDialog({ close }: { close: () => void }) {
   const { t } = useTranslation();
-  const { setStages } = useApp();
+  const { setStages, simple } = useApp();
   const [rows, setRows] = useState<HistoryRow[] | null>(null);
   const [msg, setMsg] = useState<Msg>(null);
   const load = () => api.historyList(50).then(setRows).catch((e) => setMsg({ bad: true, text: errorText(e) }));
@@ -220,8 +226,8 @@ function HistoryDialog({ close }: { close: () => void }) {
         {rows?.map((r) => (
           <li key={r.id}>
             <div>
-              <b>{r.action}</b> <span className="ag-meta">{new Date(r.at).toLocaleString()}</span>
-              <div className="muted mono hist-files">{r.files.join(', ')}</div>
+              <b>{actionText({ action: r.action }, t, stageKeys(r.files))}</b> <span className="ag-meta">{fmtDateTime(r.at)}</span>
+              {!simple && <div className="muted mono hist-files">{r.files.join(', ')}</div>}
             </div>
             <button className="btn sm" onClick={() => void revert(r.id)}>{t('people.history.revert')}</button>
           </li>

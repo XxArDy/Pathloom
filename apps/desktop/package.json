@@ -1,7 +1,11 @@
 {
   "name": "@pathloom/desktop",
   "private": true,
-  "version": "0.1.1",
+  "description": "Pathloom desktop app (Tauri 2, React)",
+  "repository": {"type":"git","url":"https://github.com/XxArDy/Pathloom"},
+  "homepage": "https://github.com/XxArDy/Pathloom",
+  "keywords": ["tauri","mcp","roadmap","whiteboard","ai-agents"],
+  "version": "0.1.2",
   "type": "module",
   "scripts": {
     "dev": "vite",

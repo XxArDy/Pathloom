@@ -24,7 +24,7 @@ export const THEMES: Record<BuiltinThemeId, AppTheme> = {
     tokens: {
       bg: '#1c1e22', panel: '#23262b', card: '#272a30', card2: '#2e3138',
       border: '#343840', border2: '#444952', text: '#e7e9ec', text2: '#b9bec6', muted: '#868c96',
-      accent: '#e8a33d', onAccent: '#1c1e22', ok: '#5bb98b', warn: '#e8b04a', bad: '#e5534b',
+      accent: '#e8a33d', onAccent: '#1c1e22', ok: '#5bb98b', warn: '#f0883e', bad: '#e5534b',
       edge: '#4b5059', grid: '#2a2d33', radiusCard: 12, ...fonts,
     },
   },
@@ -33,7 +33,7 @@ export const THEMES: Record<BuiltinThemeId, AppTheme> = {
     tokens: {
       bg: '#f7f7f8', panel: '#ffffff', card: '#ffffff', card2: '#f1f1f3',
       border: '#e4e4e7', border2: '#d4d4d8', text: '#18181b', text2: '#3f3f46', muted: '#71717a',
-      accent: '#c27c0e', onAccent: '#ffffff', ok: '#16a34a', warn: '#b45309', bad: '#dc2626',
+      accent: '#c27c0e', onAccent: '#ffffff', ok: '#15803d', warn: '#c2410c', bad: '#dc2626',
       edge: '#b8b8c0', grid: '#e2e2e6', radiusCard: 12, ...fonts,
     },
   },

@@ -1,0 +1,120 @@
+{
+  "stages": [
+    {
+      "id": "QUESTION",
+      "title": "Research question",
+      "description": "What exactly you want to find out, and why.",
+      "who": "me",
+      "priority": "high",
+      "tasks": [
+        "Write the main question in one sentence",
+        "List 2-4 sub-questions",
+        "Define scope: what is in and out",
+        "Write a hypothesis or expected answer"
+      ]
+    },
+    {
+      "id": "SOURCES",
+      "title": "Sources list",
+      "description": "Where the evidence comes from.",
+      "who": "both",
+      "priority": "high",
+      "depends": [
+        "QUESTION"
+      ],
+      "tasks": [
+        "Search databases, papers and primary sources",
+        "Collect sources with checked quotes",
+        "Rate source reliability and date",
+        "Note gaps no source covers",
+        "Save every source in one reference list"
+      ]
+    },
+    {
+      "id": "ANALYSIS",
+      "title": "Analysis",
+      "description": "Turn the sources into findings.",
+      "who": "both",
+      "priority": "high",
+      "depends": [
+        "SOURCES"
+      ],
+      "tasks": [
+        "Extract key claims from each source",
+        "Compare sources and mark contradictions",
+        "Group findings by sub-question",
+        "Check each finding against its quote",
+        "Decide which hypothesis the evidence supports"
+      ]
+    },
+    {
+      "id": "DRAFT",
+      "title": "Draft report",
+      "description": "The first full version of the text.",
+      "who": "both",
+      "depends": [
+        "ANALYSIS"
+      ],
+      "tasks": [
+        "Write the outline and the structure",
+        "Write the findings section",
+        "Write the introduction and conclusions",
+        "Add figures, tables and citations"
+      ]
+    },
+    {
+      "id": "REVIEW",
+      "title": "Peer review",
+      "description": "Other people check the logic and the facts.",
+      "who": "me",
+      "depends": [
+        "DRAFT"
+      ],
+      "tasks": [
+        "Pick 2-3 reviewers",
+        "Send the draft with clear questions",
+        "Collect and sort the comments",
+        "Decide which comments to apply"
+      ]
+    },
+    {
+      "id": "FINAL",
+      "title": "Final report",
+      "description": "The finished and shared result.",
+      "kind": "milestone",
+      "who": "me",
+      "depends": [
+        "REVIEW"
+      ],
+      "tasks": [
+        "Apply the accepted changes",
+        "Recheck citations and the reference list",
+        "Format and export the report",
+        "Share it with the audience"
+      ]
+    }
+  ],
+  "frames": [
+    {
+      "name": "Define",
+      "members": [
+        "QUESTION",
+        "SOURCES"
+      ]
+    },
+    {
+      "name": "Gather and analyze",
+      "members": [
+        "ANALYSIS",
+        "DRAFT"
+      ]
+    },
+    {
+      "name": "Write and review",
+      "members": [
+        "REVIEW",
+        "FINAL"
+      ]
+    }
+  ]
+}

@@ -80,6 +80,52 @@ The user reads the plan as a picture, left to right. Follow these rules whenever
 - `export_plan {format: "md"|"csv"|"github"|"html"}` returns the plan as text. `list_history` / `revert_change {id}` list and undo one logged change (CONFLICT when its files changed since; FORBIDDEN in review mode, where the owner reverts).
 - `decide_proposal {id, approve, human, comment?}` only relays a decision a human made in your client: it needs the `allow_client_answers` setting, names that human, and is FORBIDDEN on a proposal you wrote yourself.
 
+## v0.1.2 additions
+- **Session start:** call `resume` once: project, your claims, your last 10 actions, next 5 tasks, what waits for the owner
+  (`waiting`) and stage counts. `report {days?}` gives progress in plain words (`text`, `done`, `risks`, `waiting`) for owners.
+  `project_info.waiting` and `next.waiting_for_owner` say how much waits for the owner.
+- **Run checks through Pathloom:** `run_check {command, task_id?, done?, timeout_minutes?, fail_stage?}`. The command must be
+  on the owner's allow-list (machine-local `.pathloom/local.toml`, set with `pathloom checks add "<cmd>"`, never editable over MCP): otherwise `FORBIDDEN`. Pathloom runs it
+  (one run at a time) in the folder the server started in, stores the output in `.pathloom/checks/*.log` (stopped at 50 MiB) and the result as evidence with
+  `run_by_pathloom: true` (you cannot set that flag yourself: it is forced to false on evidence you send). Exit 0 with a
+  `task_id` closes the task (`done: false` keeps it open); a failure leaves it open and, with `fail_stage`, adds a
+  `Fix: <command> failed (exit N)` task. Result: `exit_code, passed, duration_ms, log, tail` (last 40 lines), `task?`, `created_task?`.
+- **Evidence extras:** `evidence.reruns: [{test, result: pass|fail, attempts?}]` (up to 20; the board shows "green, with rerun")
+  and `evidence.link` (http(s) link or project path, e.g. a screenshot) as proof that is not a command: `command` may then
+  be empty and `exit_code` defaults to 0. Without `link`, `exit_code` is required: a missing one is an error, never a pass. Without `commit`, `set_task` fills it from the newest commit that names the task.
+- **Review rounds:** `review_task {task_id, findings?: [{text, severity?: high|med|low}], fixed?: [ids], passed?}`. New findings
+  open the next round and set `passed` false; `passed: true` closes it (open findings are listed as `open`). The board shows
+  the task in code review while it has not passed; this never blocks `set_task`. You cannot pass a review of a task you hold the
+  claim on (`FORBIDDEN`): another agent or the owner does that. Findings and `fixed` stay direct, like comments.
+- **Screenshots:** `add_artifact {task_id, path, label?: before|after, theme?: dark|light, caption?}` (png, jpg, jpeg, webp, gif by content,
+  up to 10 MiB, up to 20 per task; no symbolic links, network or device paths). A file outside the project is copied to `.pathloom/artifacts/<TASK>/`. The stored path works as
+  `evidence: {link}`.
+- **Commits link by themselves:** ids in parentheses anywhere in the subject count too: `Fix race (WIRE-04)`, `(WIRE-04, 05)`,
+  `(AUTH)`. `list_commits {task?}` filters by task.
+- **Soft dependencies:** `next` tasks carry `soft_pending` (soft dependencies not done yet); tasks without pending soft
+  dependencies come first within a priority.
+- **Alive while connected:** the server marks the claims made through its own connection alive every minute while it is open (a
+  read-only server does not; claims made from the CLI are not kept alive; `heartbeat_at` is untouched, so silence stays visible).
+  Subagents of one session share the connection.
+- **Worktrees and git:** `pathloom mcp` started in a linked `git worktree` (listed by `git worktree list` of the main checkout)
+  works on the main checkout's plan, even when the worktree has its own committed `.pathloom/`; `claim_task` fills
+  `worktree` with that folder and `project_info.worktree` shows it (only there, not in a subfolder or with `--project`). With
+  `[git] auto_commit = true` every logged action commits only its own plan files (never proposals) and the result carries `commit`
+  (or `commit_warning`); the repo's git hooks and signing run.
+- **Fewer tokens:** `pathloom mcp --tools core` exposes only the work-loop tools (`resume, next, get_stage, search, claim_task,
+  heartbeat, set_task, run_check, review_task, add_artifact, add_comment, apply, request_approval, ask_decision`); `--tools a,b`
+  picks names. With a shell you can use the CLI instead (`pathloom --json ...`), which needs no tool schemas in context.
+
+## Details moved out of tool descriptions
+- **Claims:** claim before you start; the claim shows your name on the card. Claiming again renews; `CLAIMED` (details: task_id, by, expires_at) when someone else holds it; done releases it. Claiming a task on a blocked stage works but returns `warning`. Tasks of the owner's own stages (`me`, `human:*`) are not claimed.
+- **`set_task`:** `evidence` is the check you ran or a `link`; with `require_approval` on the result is `{"state": "review"}`.
+- **`run_check`:** result `{exit_code, passed, duration_ms, log, tail, task?, created_task?}`; each run is recorded per task (`task show` / `get_stage.run_stats`: `pass_rate`, `flaky`). A gate's `check` is also run only from the owner's allow-list (`pathloom gate run` refuses others).
+- **`review_task`:** `passed: true` is refused with `OPEN_FINDINGS` while findings are open, unless `force: true` (only when the owner said so).
+- **`apply`:** `depends` entries are `KEY` or `{id: KEY, soft: true}`. The full spec schema is the resource `pathloom://schema/spec`; `tools/list` carries a short form.
+- **`--read-only`:** the server lists read tools only.
+- **Language:** `init_project`, `apply_template` and `report` default to the system language (`en`/`uk`); pass `lang` to choose.
+- **Relays** (`decide_proposal`, `respond_approval`, `answer_decision`): need `allow_client_answers`; `human` names the person and is never you; the first answer wins (`ALREADY_DECIDED`).
+
 ## Identity and sessions
 - `register_agent {name?, color?, avatar?, kind?}` sets your own display profile (id = your caller name; `name` up to 40 chars, `color` `#rgb`/`#rrggbb`,
   `avatar` one emoji or `assets/<file>.png`). The app shows it instead of a generated color. You can only register yourself; `list_agents` shows all profiles.
@@ -99,7 +145,8 @@ The user reads the plan as a picture, left to right. Follow these rules whenever
 - Reacting to answers without polling: `pathloom watch --json --type approval,decision,task --stage KEY`. `{"type":"task","change":"returned",...}`
   means an approval was rejected (anyone): continue in the same session with its `comment` and `reasons`, then `request_approval` again.
   `approval` events say `requested` / `decided`; `decision` events say `asked` / `answered`.
-- `evidence.branch` (up to 200 characters; CLI `pathloom task done ID --run CMD --branch NAME`) records the branch the check ran on, next to `commit`.
+- `evidence.branch` (up to 200 characters) records the branch the check ran on, next to `commit`. CLI `pathloom task done ID --run CMD`
+  runs the check itself: Pathloom writes the log and reads commit and branch from git (no `--commit/--branch/--log`).
 
 ## Recommended workflow
 1. `project_info` first: `protocol` (`pathloom/1`), `version`, `capabilities` (what this server supports; a `--read-only` server has no mutating ones), boards, counts per status,
@@ -137,7 +184,7 @@ expected: {M0: "<hash from get_stage>"}
 
 ## Templates
 
-For a new kind of project, start from a template instead of an empty plan: `list_templates`, then `apply_template {id, lang?}` (or `init_project {template}`). Built-in: `product-launch`, `book`, `renovation`, `course`. Stages get new keys, so applying never overwrites existing stages; adapt the result with `apply` afterwards. In review mode the template becomes a proposal.
+For a new kind of project, start from a template instead of an empty plan: `list_templates`, then `apply_template {id, lang?}` (or `init_project {template}`). Built-in: `product-launch`, `book`, `renovation`, `course`, `content-plan`, `research`, `test-plan`, `design-sprint`, `client-project`, `software-feature`. Stages get new keys, so applying never overwrites existing stages; adapt the result with `apply` afterwards. In review mode the template becomes a proposal.
 
 ## Rules
 - **Never delete or rewrite stages you did not create** and never clear their tasks. There is no delete in `apply` on purpose.

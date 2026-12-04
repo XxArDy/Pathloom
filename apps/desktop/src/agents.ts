@@ -8,7 +8,7 @@ export interface LogEntry {
   stages: string[]; tasks: string[]; files: string[];
 }
 export interface SessionRef { client: string; id: string; url?: string | null; title?: string | null }
-export interface ClaimView { taskId: string; agent: string; expiresAt: string; heartbeatAt?: string; silent?: boolean; stale?: boolean; by?: string; parent?: string; branch?: string; worktree?: string; note?: string }
+export interface ClaimView { taskId: string; agent: string; expiresAt: string; heartbeatAt?: string; silent?: boolean; stale?: boolean; connected?: boolean; by?: string; parent?: string; branch?: string; worktree?: string; note?: string }
 
 const GENERIC = new Set(['me', 'ai', 'both']);
 
@@ -22,7 +22,8 @@ export function whoText(who: string, t: TFunction, profiles: AgentProfile[] = []
 }
 
 /** Display name of an agent id from claims/log (profile name, else "claude-code" → "Claude Code"). */
-export function agentText(agent: string, profiles: AgentProfile[] = []): string {
+export function agentText(raw: string, profiles: AgentProfile[] = []): string {
+  const agent = raw.replace(/^(agent|ai):/, ''); // proposal authors come as "agent:claude-code"
   const p = profiles.find((x) => x.id === agent);
   if (p?.name?.trim()) return p.name.trim();
   if (agent === 'me') return agent;
@@ -60,4 +61,23 @@ export function ago(iso: string, t: TFunction): string {
   if (s < 3600) return t('time.min', { count: Math.round(s / 60) });
   if (s < 86400) return t('time.hour', { count: Math.round(s / 3600) });
   return t('time.day', { count: Math.round(s / 86400) });
+}
+
+/** Log action names written by the CLI, MCP and the app, mapped to one `actions.*` phrase. */
+const ACTION_ALIAS: Record<string, string> = {
+  'task done': 'task_done', comment: 'add_comment', link: 'stage_link', unlink: 'stage_unlink', run_check: 'set_gate',
+  register_agent: 'agent_set', 'agent set': 'agent_set', 'approval request': 'require_approval',
+  'decision ask': 'decision_ask', 'decision answer': 'decision_answer', answer_decision: 'decision_answer',
+};
+
+/**
+ * A log entry in plain words of the UI language ("finished AUTH-02"); unknown actions keep the stored summary.
+ * shortcut: phrases cover the actions seen in real logs, a new action shows its English summary until it gets a key.
+ */
+export function actionText(e: { action: string; summary?: string; tasks?: string[]; stages?: string[] }, t: TFunction, ids?: string[]): string {
+  let key = ACTION_ALIAS[e.action] ?? e.action.replace(/\s+/g, '_');
+  if (key === 'set_task' && /\bdone\b/.test(e.summary ?? '')) key = 'task_done';
+  const list = ids ?? (e.tasks?.length ? e.tasks : e.stages ?? []);
+  const id = list.slice(0, 3).join(', ') + (list.length > 3 ? ' …' : '');
+  return t(`actions.${key}`, { id, defaultValue: e.summary || e.action }).trim();
 }

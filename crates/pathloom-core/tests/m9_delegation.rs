@@ -68,6 +68,7 @@ fn evidence_commit_is_validated_and_stored() {
         branch: None,
         at: String::new(),
         by: "c".into(),
+        ..Default::default()
     };
     assert!(p.set_task_done_with("A-01", true, Some(ev("nothex!"))).is_err());
     assert!(p.set_task_done_with("A-01", true, Some(ev("abc12"))).is_err());

@@ -44,6 +44,15 @@ fn lenient_vec<'de, D: Deserializer<'de>>(d: D) -> std::result::Result<Vec<Strin
         .collect()
 }
 
+/// Spec parse error text; serde's "did not match any variant of untagged enum DepSpec" says nothing useful.
+pub fn explain_spec_error(msg: &str) -> String {
+    if msg.contains("DepSpec") {
+        format!("bad `depends` entry: use a stage KEY (`AUTH`) or `{{id: AUTH, soft: true}}` ({msg})")
+    } else {
+        msg.to_string()
+    }
+}
+
 /// A dependency: `M0` or `{id: M2, soft: true}`.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(untagged)]
@@ -253,13 +262,13 @@ impl Project {
     /// Parse a spec from YAML or JSON (JSON when the first non-space char is `{`).
     pub fn parse_spec(text: &str) -> Result<ApplySpec> {
         if text.trim_start().starts_with('{') {
-            return serde_json::from_str(text).map_err(|e| bad(e.to_string()));
+            return serde_json::from_str(text).map_err(|e| bad(explain_spec_error(&e.to_string())));
         }
         let v: Value = serde_saphyr::from_str(text).map_err(|e| bad(e.to_string()))?;
         if v.is_null() {
             return Ok(ApplySpec::default());
         }
-        serde_json::from_value(v).map_err(|e| bad(e.to_string()))
+        serde_json::from_value(v).map_err(|e| bad(explain_spec_error(&e.to_string())))
     }
 
     /// Apply a spec: all or nothing. With `dry_run` nothing is written but the report is complete.

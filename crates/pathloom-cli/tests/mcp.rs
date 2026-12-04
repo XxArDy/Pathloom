@@ -6,6 +6,13 @@ use std::process::{Child, ChildStdin, Command, Stdio};
 use std::sync::mpsc::{Receiver, channel};
 use std::time::Duration;
 
+/// The binary with a fixed language: templates and reports default to the system language.
+fn pathloom_cmd() -> Command {
+    let mut c = Command::new(env!("CARGO_BIN_EXE_pathloom"));
+    c.env("LC_ALL", "en_US.UTF-8");
+    c
+}
+
 struct Client {
     child: Child,
     stdin: ChildStdin,
@@ -15,11 +22,20 @@ struct Client {
 
 impl Client {
     fn start(dir: &std::path::Path, extra: &[&str]) -> Client {
-        let mut child = Command::new(env!("CARGO_BIN_EXE_pathloom"))
-            .arg("--project")
-            .arg(dir)
-            .arg("mcp")
-            .args(extra)
+        let mut c = pathloom_cmd();
+        c.arg("--project").arg(dir).arg("mcp").args(extra);
+        Client::spawn(c)
+    }
+
+    /// Server launched in `cwd` without `--project` (the project is found from there).
+    fn start_in(cwd: &std::path::Path) -> Client {
+        let mut c = pathloom_cmd();
+        c.arg("mcp").current_dir(cwd);
+        Client::spawn(c)
+    }
+
+    fn spawn(mut c: Command) -> Client {
+        let mut child = c
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::null())
@@ -64,6 +80,12 @@ impl Client {
         r
     }
 
+    /// A tool the server does not list (read-only server, writer): the call is a protocol error.
+    fn not_offered(&mut self, name: &str, args: Value) {
+        let r = self.request("tools/call", json!({"name": name, "arguments": args}));
+        assert!(r["error"].is_object(), "{name} must not be offered: {r}");
+    }
+
     fn call(&mut self, name: &str, args: Value) -> (bool, Value) {
         let r = self.request("tools/call", json!({"name": name, "arguments": args}));
         let res = &r["result"];
@@ -85,7 +107,7 @@ fn project() -> tempfile::TempDir {
 }
 
 fn pathloom_core_init(p: &std::path::Path) {
-    assert!(Command::new(env!("CARGO_BIN_EXE_pathloom")).arg("--project").arg(p).args(["init", "--name", "demo"]).status().unwrap().success());
+    assert!(pathloom_cmd().arg("--project").arg(p).args(["init", "--name", "demo"]).status().unwrap().success());
 }
 
 #[test]
@@ -157,16 +179,15 @@ fn read_only_blocks_writes() {
     let d = project();
     let mut c = Client::start(d.path(), &["--read-only"]);
     c.handshake();
-    let (err, v) = c.call("apply", json!({"spec": {"stages": [{"id": "A", "title": "A"}]}}));
-    assert!(err);
-    assert_eq!(v["code"], "READ_ONLY");
-    let (err, v) = c.call("apply", json!({"spec": {"stages": [{"id": "A", "title": "A"}]}, "dry_run": true}));
-    assert!(!err, "{v}");
-    let (err, v) = c.call("set_task", json!({"task_id": "A-01", "done": true}));
-    assert!(err);
-    assert_eq!(v["code"], "READ_ONLY");
-    let (err, _) = c.call("layout_board", json!({}));
-    assert!(err);
+    c.not_offered("apply", json!({"spec": {"stages": [{"id": "A", "title": "A"}]}}));
+    c.not_offered("set_task", json!({"task_id": "A-01", "done": true}));
+    c.not_offered("layout_board", json!({}));
+    // tools/list: read tools only
+    let tools = c.request("tools/list", json!({}))["result"]["tools"].clone();
+    assert!(!tools.as_array().unwrap().is_empty());
+    for t in tools.as_array().unwrap() {
+        assert_eq!(t["annotations"]["readOnlyHint"], true, "{} listed on a read-only server", t["name"]);
+    }
     let (err, _) = c.call("project_info", json!({}));
     assert!(!err);
 }
@@ -256,9 +277,7 @@ fn read_only_blocks_claims() {
     let d = project();
     let mut c = Client::start(d.path(), &["--read-only"]);
     c.handshake();
-    let (err, v) = c.call("claim_task", json!({"task_id": "A-01"}));
-    assert!(err);
-    assert_eq!(v["code"], "READ_ONLY");
+    c.not_offered("claim_task", json!({"task_id": "A-01"}));
     let (err, _) = c.call("activity", json!({}));
     assert!(!err);
 }
@@ -292,11 +311,8 @@ fn project_info_protocol_capabilities_and_read_only() {
     let (err, v) = ro.call("list_commits", json!({}));
     assert!(!err, "{v}");
     assert!(v["commits"].is_array());
-    let (err, v) = ro.call("set_task_status", json!({"task_id": "A-01", "status": "pushed"}));
-    assert!(err && v["code"] == "READ_ONLY");
-    let (err, v) = ro.call("register_agent", json!({"name": "X"}));
-    assert!(err);
-    assert_eq!(v["code"], "READ_ONLY");
+    ro.not_offered("set_task_status", json!({"task_id": "A-01", "status": "pushed"}));
+    ro.not_offered("register_agent", json!({"name": "X"}));
     let (err, _) = ro.call("list_agents", json!({}));
     assert!(!err);
 }
@@ -402,7 +418,7 @@ fn apply_propose_then_list_and_decide() {
 }
 
 fn cli(dir: &std::path::Path, args: &[&str]) {
-    let o = Command::new(env!("CARGO_BIN_EXE_pathloom")).arg("--project").arg(dir).args(args).output().unwrap();
+    let o = pathloom_cmd().arg("--project").arg(dir).args(args).output().unwrap();
     assert!(o.status.success(), "{args:?}: {}", String::from_utf8_lossy(&o.stderr));
 }
 
@@ -466,7 +482,7 @@ fn require_approval_review_and_approval_tools() {
     // read-only server: write tools refuse, reads work
     let mut r = Client::start(d.path(), &["--read-only"]);
     r.handshake();
-    assert_eq!(r.call("request_approval", json!({"task_id": "DEV-01"})).1["code"], "READ_ONLY");
+    r.not_offered("request_approval", json!({"task_id": "DEV-01"}));
     assert!(!r.call("get_approvals", json!({})).0);
 }
 
@@ -542,7 +558,7 @@ fn update_session_tool_upserts_and_logs_on_change() {
 
     let mut r = Client::start(d.path(), &["--read-only"]);
     r.handshake();
-    assert_eq!(r.call("update_session", s("working")).1["code"], "READ_ONLY");
+    r.not_offered("update_session", s("working"));
 }
 
 #[test]
@@ -607,7 +623,7 @@ fn client_answers_forbidden_then_allowed_and_first_wins() {
 
     let mut r = Client::start(d.path(), &["--read-only"]);
     r.handshake();
-    assert_eq!(r.call("answer_decision", json!({"task_id": "DECIDE-01", "choice": "x", "human": "alice"})).1["code"], "READ_ONLY");
+    r.not_offered("answer_decision", json!({"task_id": "DECIDE-01", "choice": "x", "human": "alice"}));
 }
 
 #[test]
@@ -631,7 +647,7 @@ fn export_import_and_revert_tools() {
     let mut ro = Client::start(d.path(), &["--read-only"]);
     ro.handshake();
     assert!(!ro.call("list_history", json!({})).0);
-    assert_eq!(ro.call("revert_change", json!({"id": id})).1["code"], "READ_ONLY");
+    ro.not_offered("revert_change", json!({"id": id}));
 
     // in review mode an agent cannot undo changes behind the owner's back
     let mut p = pathloom_core::Project::open(d.path()).unwrap();
@@ -640,4 +656,181 @@ fn export_import_and_revert_tools() {
     let newest = h["entries"][0]["id"].as_str().unwrap().to_string();
     let (err, v) = c.call("revert_change", json!({"id": newest}));
     assert!(err && v["code"] == "FORBIDDEN", "{v}");
+}
+
+#[test]
+fn m11_tools_profiles_run_check_review_and_shots() {
+    let d = project();
+    let spec = d.path().join("spec.yaml");
+    std::fs::write(&spec, "stages: [{id: A, title: Alpha, tasks: [one, two]}, {id: BUGS, title: Bugs}]").unwrap();
+    cli(d.path(), &["apply", spec.to_str().unwrap()]);
+    cli(d.path(), &["checks", "add", "echo hi"]);
+    let outside = tempfile::tempdir().unwrap(); // a file outside the project is copied into it
+    let img = outside.path().join("shot.png");
+    std::fs::write(&img, PNG).unwrap();
+    let mut c = Client::start(d.path(), &[]);
+    c.handshake();
+    let tools = c.request("tools/list", json!({}));
+    let list = tools["result"]["tools"].as_array().unwrap();
+    assert_eq!(list.len(), 45);
+    for t in list {
+        let a = &t["annotations"];
+        for h in ["readOnlyHint", "destructiveHint", "idempotentHint", "openWorldHint"] {
+            assert!(a[h].is_boolean(), "{} lacks {h}", t["name"]);
+        }
+        assert!(a["title"].is_string(), "{} lacks a title", t["name"]);
+    }
+
+    // run_check: allow-list, evidence flag, closing the task
+    let (err, v) = c.call("run_check", json!({"command": "rm -rf /"}));
+    assert!(err && v["code"] == "FORBIDDEN" && v["message"].as_str().unwrap().contains("pathloom checks add"), "{v}");
+    let (err, v) = c.call("run_check", json!({"command": "echo hi", "task_id": "A-01"}));
+    assert!(!err && v["passed"] == true && v["task"]["done"] == true && v["tail"].as_str().unwrap().contains("hi"), "{v}");
+    let (_, v) = c.call("get_stage", json!({"key": "A"}));
+    assert_eq!(v["evidence"]["A-01"]["run_by_pathloom"], true);
+
+    // evidence an agent sends never claims run_by_pathloom
+    let (err, v) = c.call("set_task", json!({"task_id": "A-02", "done": true, "evidence": {"command": "cargo test", "exit_code": 0, "run_by_pathloom": true}}));
+    assert!(!err, "{v}");
+    let (_, v) = c.call("get_stage", json!({"key": "A"}));
+    assert!(v["evidence"]["A-02"].get("run_by_pathloom").is_none(), "{v}");
+
+    // review rounds and screenshots
+    let (err, v) = c.call("review_task", json!({"task_id": "BUGS-01", "findings": [{"text": "Race", "severity": "high"}]}));
+    assert!(err, "no such task yet: {v}");
+    c.call("apply", json!({"spec": "stages: [{id: BUGS, tasks: [fix]}]"}));
+    let (err, v) = c.call("review_task", json!({"task_id": "BUGS-01", "findings": [{"text": "Race", "severity": "high"}]}));
+    assert!(!err && v["round"] == 1 && v["passed"] == false && v["open"].as_array().unwrap().len() == 1, "{v}");
+    let (err, v) = c.call("review_task", json!({"task_id": "BUGS-01", "passed": true}));
+    assert!(err && v["code"] == "OPEN_FINDINGS", "{v}");
+    let (_, v) = c.call("review_task", json!({"task_id": "BUGS-01", "fixed": [1], "passed": true}));
+    assert!(v["passed"] == true && v["open"].as_array().unwrap().is_empty(), "{v}");
+    let (err, v) = c.call("add_artifact", json!({"task_id": "BUGS-01", "path": img.to_str().unwrap(), "label": "after", "theme": "dark"}));
+    assert!(!err && v["shot"]["path"].as_str().unwrap().starts_with(".pathloom/artifacts/BUGS-01/"), "{v}");
+
+    // resume and report
+    let (err, v) = c.call("resume", json!({}));
+    assert!(!err && v["project"]["name"] == "demo" && v["stages"]["total"] == 2, "{v}");
+    let (err, v) = c.call("report", json!({"days": 7}));
+    assert!(!err && v["done_count"].as_u64().unwrap() >= 2 && v["text"].as_str().unwrap().starts_with("This week: done"), "{v}");
+}
+
+#[test]
+fn tools_profile_core_and_unknown_names() {
+    let d = project();
+    let mut c = Client::start(d.path(), &["--tools", "core"]);
+    c.handshake();
+    let tools = c.request("tools/list", json!({}));
+    let names: Vec<&str> = tools["result"]["tools"].as_array().unwrap().iter().map(|t| t["name"].as_str().unwrap()).collect();
+    assert_eq!(names.len(), 14, "{names:?}");
+    assert!(names.contains(&"resume") && names.contains(&"run_check") && !names.contains(&"list_templates"));
+    let out = pathloom_cmd().arg("--project").arg(d.path()).args(["mcp", "--tools", "nope"]).output().unwrap();
+    assert!(!out.status.success());
+    assert!(String::from_utf8_lossy(&out.stderr).contains("unknown tool `nope`"));
+}
+
+const PNG: &[u8] = b"\x89PNG\r\n\x1a\n-bytes";
+
+#[test]
+fn review_fixes_exit_code_conn_claims_and_own_review() {
+    let d = project();
+    let spec = d.path().join("spec.yaml");
+    std::fs::write(&spec, "stages: [{id: A, title: Alpha, tasks: [one, two]}]").unwrap();
+    cli(d.path(), &["apply", spec.to_str().unwrap()]);
+    cli(d.path(), &["task", "claim", "A-02"]); // a CLI claim: no connection
+    let mut c = Client::start(d.path(), &[]);
+    let init = c.handshake();
+    // a missing exit_code is an error, never a pass; a link needs none
+    let (err, v) = c.call("set_task", json!({"task_id": "A-01", "done": true, "evidence": {"command": "cargo test"}}));
+    assert!(err && v["code"] == "INVALID_SPEC" && v["message"].as_str().unwrap().contains("exit_code"), "{v}");
+    // claims made through this connection carry its id (only they are kept alive); CLI claims do not
+    let (err, _) = c.call("claim_task", json!({"task_id": "A-01"}));
+    assert!(!err);
+    let claims: Value = serde_json::from_str(&std::fs::read_to_string(d.path().join(".pathloom/claims.json")).unwrap()).unwrap();
+    let conn_of = |id: &str| claims["claims"].as_array().unwrap().iter().find(|c| c["task_id"] == id).unwrap()["conn"].clone();
+    assert!(conn_of("A-01").as_str().is_some_and(|s| s.len() >= 8), "{claims}");
+    assert!(conn_of("A-02").is_null(), "a CLI claim has no connection");
+    // the agent that holds the claim cannot pass its own review
+    let (err, _) = c.call("review_task", json!({"task_id": "A-01", "findings": [{"text": "x"}]}));
+    assert!(!err, "annotations stay direct");
+    let (err, v) = c.call("review_task", json!({"task_id": "A-01", "passed": true}));
+    assert!(err && v["code"] == "FORBIDDEN", "{v}");
+    cli(d.path(), &["review", "A-01", "--fixed", "1", "--pass"]); // the owner (CLI) can
+    // set_gate and release_task say they can destroy state
+    let tools = c.request("tools/list", json!({}));
+    for n in ["set_gate", "release_task"] {
+        let t = tools["result"]["tools"].as_array().unwrap().iter().find(|t| t["name"] == n).unwrap();
+        assert_eq!(t["annotations"]["destructiveHint"], true, "{n}");
+    }
+    // server instructions point at a tool the core profile has
+    assert!(init["result"]["instructions"].as_str().unwrap().contains("Start with resume"), "{init}");
+}
+
+#[test]
+fn worktree_launch_uses_the_main_plan_and_reports_the_worktree_only_there() {
+    let ok = |args: &[&str], dir: &std::path::Path| {
+        let o = Command::new("git").args(args).current_dir(dir).output();
+        o.is_ok_and(|o| o.status.success())
+    };
+    let base = tempfile::tempdir().unwrap();
+    let main = base.path().join("main");
+    std::fs::create_dir_all(&main).unwrap();
+    if !ok(&["init", "--quiet"], &main) {
+        return;
+    }
+    for a in [["config", "user.name", "T"], ["config", "user.email", "t@t"], ["config", "commit.gpgsign", "false"]] {
+        assert!(ok(&a, &main));
+    }
+    pathloom_core_init(&main);
+    assert!(ok(&["add", "-f", ".pathloom/project.toml", "plan"], &main) && ok(&["commit", "--quiet", "-m", "init"], &main));
+    let wt = base.path().join("wt");
+    assert!(ok(&["worktree", "add", "--quiet", wt.to_str().unwrap()], &main));
+    assert!(wt.join(".pathloom/project.toml").is_file(), "the worktree holds a committed copy");
+
+    let mut c = Client::start_in(&wt);
+    c.handshake();
+    let (_, v) = c.call("project_info", json!({}));
+    let canon = |s: &str| std::fs::canonicalize(s).unwrap();
+    assert_eq!(canon(v["root"].as_str().unwrap()), std::fs::canonicalize(&main).unwrap(), "the main plan, not the copy");
+    assert!(v["worktree"].is_string(), "{v}");
+    // started in the project itself: no worktree field
+    let mut m = Client::start_in(&main);
+    m.handshake();
+    let (_, v) = m.call("project_info", json!({}));
+    assert!(v.get("worktree").is_none(), "{v}");
+    // started in a subfolder of the project: still none
+    std::fs::create_dir_all(main.join("sub")).unwrap();
+    let mut sub = Client::start_in(&main.join("sub"));
+    sub.handshake();
+    let (_, v) = sub.call("project_info", json!({}));
+    assert!(v.get("worktree").is_none(), "{v}");
+}
+
+#[test]
+fn run_check_screenshots_check_magic_bytes_over_mcp() {
+    let d = project();
+    let spec = d.path().join("spec.yaml");
+    std::fs::write(&spec, "stages: [{id: A, title: Alpha, tasks: [one]}]").unwrap();
+    cli(d.path(), &["apply", spec.to_str().unwrap()]);
+    let out = tempfile::tempdir().unwrap();
+    std::fs::write(out.path().join("fake.png"), b"just text").unwrap();
+    std::fs::write(out.path().join("real.png"), PNG).unwrap();
+    let mut c = Client::start(d.path(), &[]);
+    c.handshake();
+    let (err, v) = c.call("add_artifact", json!({"task_id": "A-01", "path": out.path().join("fake.png").to_str().unwrap()}));
+    assert!(err, "{v}");
+    let (err, v) = c.call("add_artifact", json!({"task_id": "A-01", "path": out.path().join("real.png").to_str().unwrap()}));
+    assert!(!err, "{v}");
+    let (err, v) = c.call("add_artifact", json!({"task_id": "A-01/../../x", "path": out.path().join("real.png").to_str().unwrap()}));
+    assert!(err, "{v}");
+}
+
+#[test]
+fn core_tools_list_stays_small() {
+    let d = project();
+    let mut c = Client::start(d.path(), &["--tools", "core"]);
+    c.handshake();
+    let tools = c.request("tools/list", json!({}))["result"]["tools"].clone();
+    let size = tools.to_string().len();
+    assert!(size <= 18 * 1024, "core tools/list is {size} bytes");
 }

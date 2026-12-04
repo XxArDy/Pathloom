@@ -45,9 +45,13 @@ interface AppStore {
   edgeHideRedundant: boolean;
   edgeBundle: boolean;
   exec: boolean;
+  /** Simple mode: hides developer-only details (branch, commits, checks, command lines, raw ids) (persisted). */
+  simple: boolean;
   settingsTab: 'general' | 'keys' | 'agents' | null;
   proposals: Proposal[];
   proposalsOpen: boolean;
+  /** Proposal to show first when the proposals dialog opens (from Waiting for me). */
+  proposalFocus: string | null;
   inbox: InboxItem[];
   inboxOpen: boolean;
   activity: LogEntry[];
@@ -133,9 +137,11 @@ export const useApp = create<AppStore>((set, get) => ({
   edgeHideRedundant: localStorage.getItem('pathloom.edgeHideRedundant') !== '0',
   edgeBundle: localStorage.getItem('pathloom.edgeBundle') !== '0',
   exec: false,
+  simple: localStorage.getItem('pathloom.simple') === '1',
   settingsTab: null,
   proposals: [],
   proposalsOpen: false,
+  proposalFocus: null,
   inbox: [],
   inboxOpen: false,
   activity: [],
@@ -232,6 +238,7 @@ useApp.subscribe((st, prev) => {
   try {
     if (st.edgeHideRedundant !== prev.edgeHideRedundant) localStorage.setItem('pathloom.edgeHideRedundant', st.edgeHideRedundant ? '1' : '0');
     if (st.edgeBundle !== prev.edgeBundle) localStorage.setItem('pathloom.edgeBundle', st.edgeBundle ? '1' : '0');
+    if (st.simple !== prev.simple) localStorage.setItem('pathloom.simple', st.simple ? '1' : '0');
   } catch { /* storage unavailable: keep the in-memory value */ }
 });
 

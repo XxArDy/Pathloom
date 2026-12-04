@@ -1,0 +1,124 @@
+{
+  "stages": [
+    {
+      "id": "SCOPE",
+      "title": "Scope",
+      "description": "What is tested and what is not.",
+      "who": "me",
+      "priority": "high",
+      "tasks": [
+        "List features and risks in scope",
+        "List what is out of scope",
+        "Define entry and exit criteria",
+        "Agree the deadline with the team"
+      ]
+    },
+    {
+      "id": "ENV",
+      "title": "Environments",
+      "description": "Where and on what the tests run.",
+      "who": "both",
+      "priority": "high",
+      "depends": [
+        "SCOPE"
+      ],
+      "tasks": [
+        "List browsers, devices and OS versions",
+        "Prepare a test server and its data",
+        "Create test accounts and roles",
+        "Check that the build can be installed"
+      ]
+    },
+    {
+      "id": "SCEN",
+      "title": "Scenarios",
+      "description": "Each task is one test scenario with a clear result.",
+      "who": "both",
+      "priority": "high",
+      "depends": [
+        "SCOPE"
+      ],
+      "tasks": [
+        "Login and registration",
+        "Main user flow from start to finish",
+        "Forms: valid, empty and wrong input",
+        "Payments or other critical operations",
+        "Permissions and roles",
+        "Errors, offline and slow network"
+      ]
+    },
+    {
+      "id": "BUGS",
+      "title": "Bug reports",
+      "description": "Template for each report: steps to reproduce, expected result, actual result, screenshot or video, environment (build, device, OS).",
+      "who": "both",
+      "priority": "high",
+      "depends": [
+        "SCEN",
+        "ENV"
+      ],
+      "tasks": [
+        "File a report for every failed scenario",
+        "Attach a screenshot or video to each report",
+        "Set severity and priority",
+        "Send reports to the developers",
+        "Recheck fixed bugs"
+      ]
+    },
+    {
+      "id": "REGR",
+      "title": "Regression after merge",
+      "description": "Check that fixes broke nothing else.",
+      "who": "both",
+      "depends": [
+        "BUGS"
+      ],
+      "tasks": [
+        "Rerun the critical scenarios after the merge",
+        "Rerun scenarios near the fixed areas",
+        "Compare results with the first run",
+        "Report new failures"
+      ]
+    },
+    {
+      "id": "SIGNOFF",
+      "title": "Sign-off",
+      "description": "The decision to release or not.",
+      "kind": "milestone",
+      "who": "me",
+      "priority": "high",
+      "depends": [
+        "REGR"
+      ],
+      "tasks": [
+        "Summarize passed, failed and open items",
+        "List known issues and risks",
+        "Get the owner decision: release or hold",
+        "Archive the test report"
+      ]
+    }
+  ],
+  "frames": [
+    {
+      "name": "Prepare",
+      "members": [
+        "SCOPE",
+        "ENV"
+      ]
+    },
+    {
+      "name": "Test",
+      "members": [
+        "SCEN",
+        "BUGS"
+      ]
+    },
+    {
+      "name": "Fix and sign off",
+      "members": [
+        "REGR",
+        "SIGNOFF"
+      ]
+    }
+  ]
+}

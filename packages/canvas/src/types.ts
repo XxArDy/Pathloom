@@ -127,7 +127,7 @@ export interface StageView {
   status: StageStatus;
   progress: [number, number];
   /** Live task claims (agent working on a task); a claim on a task covers its subtasks. */
-  claims?: { taskId: string; agent: string; expiresAt: string; heartbeatAt?: string; silent?: boolean; stale?: boolean; by?: string; parent?: string; branch?: string; worktree?: string; note?: string }[];
+  claims?: { taskId: string; agent: string; expiresAt: string; heartbeatAt?: string; silent?: boolean; stale?: boolean; connected?: boolean; by?: string; parent?: string; branch?: string; worktree?: string; note?: string }[];
   /** Per task id: a note and attached files (project-relative paths or links). */
   taskInfo?: Record<string, TaskInfo>;
   /** Proof per done task id: the check that was run (exit code 0). */
@@ -146,6 +146,10 @@ export interface TaskInfo {
   status?: { step: 'claimed' | 'pushed' | 'merged' | 'verified' | 'accepted'; branch?: string; sha?: string; evidence?: string[]; at?: string; by?: string };
   approval?: { state: 'pending' | 'approved' | 'rejected'; reasons?: string[]; comment?: string; at?: string; by?: string; requested_by?: string; requested_at?: string };
   decision?: { question: string; options: { label: string; description?: string }[]; recommended?: number; choice?: string; at?: string; by?: string; asked_by?: string };
+  /** Review rounds (m11 §6): open while `!passed`. */
+  review?: { round: number; passed: boolean; by?: string; at?: string; findings: { id: number; round: number; text: string; severity: 'high' | 'med' | 'low'; fixed?: boolean; fixed_by?: string; fixed_at?: string }[] };
+  /** Screenshots (m11 §10). */
+  shots?: { path: string; label?: 'before' | 'after'; theme?: 'dark' | 'light'; caption?: string; at?: string; by?: string }[];
 }
 
 /** Check attached to a done task (`set_task` evidence). */
@@ -158,6 +162,12 @@ export interface Evidence {
   branch?: string;
   summary?: string;
   log?: string;
+  /** true = Pathloom ran the command itself; false/absent = reported by an agent. */
+  run_by_pathloom?: boolean;
+  /** Flaky tests that passed on rerun. */
+  reruns?: { test: string; result: 'pass' | 'fail'; attempts?: number }[];
+  /** Proof that is not a command: http(s) link or project image path; `command` may be ''. */
+  link?: string;
   at: string;
   by: string;
 }

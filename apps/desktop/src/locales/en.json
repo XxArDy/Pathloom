@@ -21,7 +21,10 @@
     "done": "Done",
     "noStages": "Press S and click the board to add a stage",
     "language": "Language",
-    "theme": "Theme"
+    "theme": "Theme",
+    "allStages": "All stages",
+    "noMatch": "No stages match.",
+    "noStagesYet": "No stages yet."
   },
   "tools": {
     "select": "Select",
@@ -84,11 +87,13 @@
     "renameKey": "Change the stage key (A-Z, 0-9, up to 8; task ids, links and cards follow)"
   },
   "statusbar": {
-    "ready": "{{count}} tasks ready",
-    "blocked": "{{count}} stages blocked",
     "saved": "Saved to files",
     "saving": "Saving…",
-    "saveError": "Save failed: {{message}}"
+    "saveError": "Save failed: {{message}}",
+    "ready_one": "{{count}} task ready",
+    "ready_other": "{{count}} tasks ready",
+    "blocked_one": "{{count}} stage blocked",
+    "blocked_other": "{{count}} stages blocked"
   },
   "canvas": {
     "newStage": "New stage",
@@ -140,8 +145,9 @@
     "task": "Task",
     "stage": "Stage",
     "state": "Stage state",
-    "count": "{{count}} tasks",
-    "empty": "No tasks match."
+    "empty": "No tasks match.",
+    "count_one": "{{count}} task",
+    "count_other": "{{count}} tasks"
   },
   "views": {
     "board": "Board",
@@ -252,10 +258,11 @@
     "quotaWarnHint": "The limit indicator in the header turns yellow from this value.",
     "gitRef": "Read the board from git ref",
     "gitInterval": "fetch every, s",
-    "gitHint": "Empty = off. The board and stages are read from this ref (e.g. origin/main) and refreshed after every fetch; your approvals are committed locally or queued while the working tree has changes. Pathloom never pushes."
+    "gitHint": "Empty = off. The board and stages are read from this ref (e.g. origin/main) and refreshed after every fetch; your approvals are committed locally or queued while the working tree has changes. Pathloom never pushes.",
+    "simple": "Simple mode",
+    "simpleHint": "Hides developer details: branches, commits, check commands, files and agent sessions."
   },
   "proposals": {
-    "button": "Proposals ({{count}})",
     "title": "Proposals",
     "creates": "creates",
     "updates": "updates",
@@ -269,19 +276,20 @@
   },
   "agent": {
     "conflict": "This board was changed outside the app while you had unsaved edits.",
-    "takeTheirs": "Take theirs",
+    "takeTheirs": "Keep the agent's version",
     "keepMine": "Keep mine",
-    "proposal": "{{author}} proposes changes to {{stages}} stages",
     "more": "{{count}} more",
-    "accept": "Accept",
+    "accept": "Approve",
     "reject": "Reject",
-    "changed": "Changed outside the app: {{stages}} stages, {{boards}} boards",
-    "undo": "Undo"
+    "changed": "Changed outside the app: {{what}}",
+    "undo": "Undo",
+    "proposal_one": "{{author}} proposes to change {{count}} stage",
+    "proposal_other": "{{author}} proposes to change {{count}} stages"
   },
   "overview": {
     "subtitle": "What is done, what to do next, what is stuck.",
     "progress": "Progress",
-    "counts": "{{done}} of {{total}} tasks · {{sdone}} of {{stotal}} stages",
+    "counts": "Tasks: {{done}} of {{total}} · stages: {{sdone}} of {{stotal}}",
     "next": "What to do next",
     "nothingNext": "Nothing is ready right now.",
     "blocked": "Blocked",
@@ -339,16 +347,27 @@
   },
   "evidence": {
     "verified": "Verified",
-    "verifiedOn": "Verified on {{sha}}",
-    "checkedOn": "checked on {{ref}}"
+    "checkedOn": "checked on {{ref}}",
+    "byPathloom": "Checked by Pathloom",
+    "byAgent": "Agent reported",
+    "byPathloomHint": "Pathloom ran this command itself and saved the result",
+    "byAgentHint": "The agent ran the check and reported the result; Pathloom did not run it",
+    "pass": "passed",
+    "fail": "failed",
+    "proof": "Proof",
+    "onSha": "on {{sha}}",
+    "passedOn": "passed on attempt {{n}}",
+    "failedAfter_one": "failed after {{count}} attempt",
+    "failedAfter_other": "failed after {{count}} attempts",
+    "rerun_one": "{{count}} test needed a retry",
+    "rerun_other": "{{count}} tests needed a retry"
   },
   "gate": {
     "check": "Check",
     "run": "Run check",
     "running": "Running…",
     "notRun": "Not checked yet",
-    "noCheck": "Set the check command (e.g. npm test)",
-    "confirm": "Run this command in the project folder?\n{{cmd}}"
+    "noCheck": "Set the check command (e.g. npm test)"
   },
   "artifacts": {
     "title": "Artifacts",
@@ -378,14 +397,20 @@
     "languagePlaceholder": "Choose the interface language"
   },
   "inbox": {
-    "button": "Waiting for me ({{count}})",
+    "button": "Waiting for me: {{count}}",
     "title": "Waiting for me",
     "kinds": {
       "approval": "To approve",
       "decision": "To decide",
       "owner": "My tasks"
     },
-    "openTask": "Open on the board"
+    "openTask": "Open on the board",
+    "proposals": "Proposals",
+    "diff": "View changes",
+    "hint_one": "{{count}} item needs your answer",
+    "hint_other": "{{count}} items need your answer",
+    "emptyTitle": "All clear",
+    "empty": "Approvals, questions and proposals from agents appear here."
   },
   "approval": {
     "review": "on review",
@@ -423,7 +448,8 @@
     "recommended": "recommended",
     "own": "Own answer…",
     "submit": "Answer",
-    "askedBy": "Asked by {{who}}"
+    "askedBy": "Asked by {{who}}",
+    "title": "Decision"
   },
   "live": {
     "pipeline": "Delivery pipeline",
@@ -536,20 +562,26 @@
     }
   },
   "tpl": {
-    "new": "New from template",
     "add": "Add from template…",
     "save": "Save plan as template…",
     "title": "Templates",
     "empty": "No templates.",
-    "builtin": "built-in",
-    "mine": "mine",
     "saveTitle": "Save plan as template",
     "name": "Name (a-z, 0-9, -)",
     "titleField": "Title",
     "saved": "Saved",
     "pickFolder": "Choose a folder for the new project",
     "cancel": "Cancel",
-    "ok": "Save"
+    "ok": "Save",
+    "blank": "Empty project",
+    "blankHint": "Start with a blank board and add stages yourself.",
+    "groups": {
+      "software": "Software",
+      "content": "Content",
+      "business": "Business",
+      "home": "Home",
+      "mine": "My templates"
+    }
   },
   "link": {
     "copy": "Copy link to this card",
@@ -562,5 +594,118 @@
     "listening": "Listening…",
     "hintWin": "Voice input is not available here. Press Win+H to dictate with Windows.",
     "hintMac": "Voice input is not available here. Press Fn twice to dictate with macOS."
+  },
+  "review": {
+    "round": "Review · round {{n}}",
+    "roundShort": "round {{n}}",
+    "badgeHint": "Review round {{n}}: {{fixed}} of {{total}} findings fixed",
+    "progress": "{{fixed}} of {{count}} fixed",
+    "passed": "passed",
+    "fixed": "fixed",
+    "open": "open",
+    "fixedBy": "fixed by {{who}}",
+    "noFindings": "No findings.",
+    "sev": {
+      "high": "high",
+      "med": "medium",
+      "low": "low"
+    },
+    "badge": "Review {{n}} · {{count}} open",
+    "hasFindings_one": "Has a finding ({{count}})",
+    "hasFindings_other": "Has findings ({{count}})"
+  },
+  "shots": {
+    "title": "Screenshots",
+    "before": "before",
+    "after": "after",
+    "dark": "dark",
+    "light": "light"
+  },
+  "date": {
+    "placeholder": "yyyy-mm-dd",
+    "invalid": "Not a date. Use yyyy-mm-dd or dd.mm.yyyy",
+    "pick": "Pick a date"
+  },
+  "n": {
+    "stages_one": "{{count}} stage",
+    "stages_other": "{{count}} stages",
+    "boards_one": "{{count}} board",
+    "boards_other": "{{count}} boards"
+  },
+  "empty": {
+    "title": "This board is empty",
+    "draw": "Press S and click the board to add a stage.",
+    "template": "Or start from a ready plan:",
+    "agent": "Or ask your AI agent to plan it for you:",
+    "prompt": "Plan this project in Pathloom",
+    "connect": "How to connect an agent"
+  },
+  "checks": {
+    "title": "Allowed check commands",
+    "warning": "These commands run on your computer, in the project folder. Add only commands you trust.",
+    "empty": "No commands allowed yet. When a check asks to run, you will see the exact command first.",
+    "add": "Allow",
+    "remove": "Remove from the list",
+    "confirmTitle": "Run this command?",
+    "confirmText": "This check is not on your allowed list yet. It will run on your computer, in the project folder:",
+    "confirmHint": "If you run it, it is added to Settings → AI agents → Allowed check commands and runs without asking next time.",
+    "runAllow": "Run and allow",
+    "diffHint": "Changes a check command: it would run on your computer"
+  },
+  "report": {
+    "title": "Report",
+    "period": "Report period",
+    "days_one": "Last {{count}} day",
+    "days_other": "Last {{count}} days",
+    "export": "Export page for a client",
+    "copy": "Copy report",
+    "copied": "Copied",
+    "unavailable": "The report is not available in this build.",
+    "loading": "Preparing the report…"
+  },
+  "actions": {
+    "claim_task": "took {{id}}",
+    "release_task": "released {{id}}",
+    "task_done": "finished {{id}}",
+    "set_task": "updated {{id}}",
+    "add_comment": "commented on {{id}}",
+    "apply": "changed the plan: {{id}}",
+    "propose": "proposed changes: {{id}}",
+    "layout_board": "arranged the board",
+    "stage_link": "added a link in {{id}}",
+    "stage_unlink": "removed a link in {{id}}",
+    "set_gate": "ran the check of {{id}}",
+    "agent_set": "updated an agent profile",
+    "task_add": "added task {{id}}",
+    "task_remove": "removed task {{id}}",
+    "task_rename": "renamed {{id}}",
+    "task_toggle": "ticked {{id}}",
+    "task_note": "edited the note of {{id}}",
+    "task_file_add": "attached a file to {{id}}",
+    "task_file_remove": "removed a file from {{id}}",
+    "subtask_add": "added a subtask to {{id}}",
+    "stage_create": "created stage {{id}}",
+    "stage_delete": "deleted stage {{id}}",
+    "stage_rename": "renamed stage {{id}}",
+    "stage_update": "edited stage {{id}}",
+    "rename_key": "changed the key of {{id}}",
+    "require_approval": "sent {{id}} for approval",
+    "approve": "approved {{id}}",
+    "reject": "rejected {{id}}",
+    "message": "wrote to the agent about {{id}}",
+    "decision_ask": "asked you a question in {{id}}",
+    "decision_answer": "answered the question in {{id}}",
+    "review_task": "reviewed {{id}}",
+    "add_artifact": "added a file to {{id}}",
+    "quick_add": "quick-added a task to {{id}}",
+    "import": "imported a plan",
+    "template": "added a template",
+    "undo": "undid an agent change",
+    "revert": "reverted a change",
+    "board_create": "created a board",
+    "update_session": "updated its session",
+    "usage": "reported usage",
+    "export": "exported the plan",
+    "asset_save": "added an image"
   }
 }

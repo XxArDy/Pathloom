@@ -5,18 +5,18 @@ use pathloom_core::{Project, list_templates, load_template, user_templates_dir a
 use serde_json::{Value, json};
 
 pub fn list(lang: Option<&str>) -> Value {
-    json!({"templates": list_templates(user_dir().as_deref(), lang.unwrap_or("en"))})
+    json!({"templates": list_templates(user_dir().as_deref(), pathloom_core::resolve_lang(lang))})
 }
 
 /// Fail early (before `init` creates files) when the template does not exist.
 pub fn check(id: &str, lang: Option<&str>) -> ApiResult<()> {
-    load_template(id, lang.unwrap_or("en"), user_dir().as_deref())?;
+    load_template(id, pathloom_core::resolve_lang(lang), user_dir().as_deref())?;
     Ok(())
 }
 
 /// Apply a template as author `template`. Review mode stores a proposal unless `direct`; otherwise the board is laid out.
 pub fn apply(p: &Project, id: &str, lang: Option<&str>, direct: bool) -> ApiResult<Value> {
-    let spec = load_template(id, lang.unwrap_or("en"), user_dir().as_deref())?;
+    let spec = load_template(id, pathloom_core::resolve_lang(lang), user_dir().as_deref())?;
     let spec = p.instantiate_template(spec)?;
     let v = ops::submit(p, &spec, "template", false, direct)?;
     if v["mode"] == "applied" {

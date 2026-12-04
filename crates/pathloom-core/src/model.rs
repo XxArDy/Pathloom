@@ -246,6 +246,12 @@ pub struct TaskInfo {
     /// Delivery status (`set_task_status`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub status: Option<crate::taskstatus::TaskStatus>,
+    /// Code review rounds and findings (`review_task`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub review: Option<crate::review::Review>,
+    /// Screenshots of the result (`add_artifact`), up to 20.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub shots: Vec<crate::shots::Shot>,
 }
 
 impl TaskInfo {
@@ -256,6 +262,8 @@ impl TaskInfo {
             && self.approval.is_none()
             && self.decision.is_none()
             && self.status.is_none()
+            && self.review.is_none()
+            && self.shots.is_empty()
     }
 }
 
@@ -423,6 +431,10 @@ pub struct ProjectConfig {
     /// Optional git settings (`[git]` table); absent in old files.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub git: Option<GitConfig>,
+    /// Legacy: the allow-list used to live here. It is ignored (a commit could add any command) and never written;
+    /// it now lives in the git-ignored `.pathloom/local.toml` ([`crate::Project::checks`]).
+    #[serde(default, skip_serializing)]
+    pub checks: Vec<String>,
     /// Optional Telegram approval bridge (`[telegram]` table); the bot token comes from the environment only.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub telegram: Option<TelegramConfig>,
@@ -456,6 +468,9 @@ pub struct GitConfig {
     pub read_ref: Option<String>,
     #[serde(default = "default_fetch_interval")]
     pub fetch_interval_secs: u64,
+    /// Commit the files of every logged CLI/MCP action by itself (`gitsrc::commit_paths`). Default off.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub auto_commit: bool,
 }
 
 /// Partial update of a stage's frontmatter. `None` leaves a field unchanged;
@@ -488,6 +503,14 @@ mod tests {
         let c: ProjectConfig = toml::from_str(&format!("{old}[git]\nread_ref = \"origin/main\"\n")).unwrap();
         let g = c.git.unwrap();
         assert_eq!((g.read_ref.as_deref(), g.fetch_interval_secs), (Some("origin/main"), 120));
+        let c: ProjectConfig = toml::from_str(&format!("{old}[git]
+auto_commit = true
+")).unwrap();
+        let g = c.git.unwrap();
+        assert!(g.auto_commit && g.read_ref.is_none(), "auto_commit alone does not switch on read-from-ref mode");
+        let c: ProjectConfig = toml::from_str(&format!("{old}checks = [\"npm test\"]
+")).unwrap();
+        assert_eq!(c.checks, vec!["npm test".to_string()]);
         let c: ProjectConfig = toml::from_str(&format!("{old}[telegram]
 chat_id = \"123\"
 ")).unwrap();

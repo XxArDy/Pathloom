@@ -92,7 +92,15 @@ export const api = {
   stageCreate: (title: string) => invoke<StageView>('stage_create', { title }),
   taskToggle: (taskId: string) => invoke<StageView[]>('task_toggle', { taskId }),
   taskAdd: (key: string, title: string) => invoke<StageView[]>('task_add', { key, title }),
-  gateRun: (key: string) => invoke<StageView[]>('gate_run', { key }),
+  /** `confirmed` = the owner saw the exact command; without it a command off the allow-list fails with `NOT_ALLOWED: …`. */
+  gateRun: (key: string, confirmed: boolean, command?: string) =>
+    invoke<StageView[]>('gate_run', { key, confirmed, command: command ?? null }),
+  /** Plain-words project report for the last `days` days in `lang`. */
+  reportText: (days: number, lang: string) => invoke<string>('report_text', { days, lang }),
+  /** Check commands the owner allowed to run on this computer (`.pathloom/local.toml`). */
+  checksList: () => invoke<string[]>('checks_list'),
+  checksAdd: (command: string) => invoke<void>('checks_add', { command }),
+  checksRemove: (command: string) => invoke<void>('checks_remove', { command }),
   artifactOpen: (path: string) => invoke<void>('artifact_open', { path }),
   gitHead: () => invoke<string | null>('git_head'),
   stageCommits: (key: string) => invoke<CommitRow[]>('stage_commits', { key }),

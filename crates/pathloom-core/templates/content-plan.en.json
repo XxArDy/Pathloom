@@ -1,0 +1,121 @@
+{
+  "stages": [
+    {
+      "id": "GOALS",
+      "title": "Audience and goals",
+      "description": "Who you write for and what the content must achieve.",
+      "who": "me",
+      "priority": "high",
+      "tasks": [
+        "Describe the target reader and their problems",
+        "Set 1-3 measurable goals (reach, signups, sales)",
+        "Pick channels and posting frequency",
+        "Define tone of voice and what to avoid"
+      ]
+    },
+    {
+      "id": "TOPICS",
+      "title": "Topics and calendar",
+      "description": "A list of topics and a publishing schedule.",
+      "who": "both",
+      "priority": "high",
+      "depends": [
+        "GOALS"
+      ],
+      "tasks": [
+        "Collect 20 topic ideas from questions and competitors",
+        "Group topics into 3-5 content pillars",
+        "Pick the best topics for the next month",
+        "Build the publishing calendar with dates",
+        "Assign a format to each topic"
+      ]
+    },
+    {
+      "id": "DRAFT",
+      "title": "Drafts",
+      "description": "First versions of the planned posts.",
+      "who": "both",
+      "depends": [
+        "TOPICS"
+      ],
+      "tasks": [
+        "Write an outline for each post",
+        "Write the first draft of post 1",
+        "Write the first drafts of the remaining posts",
+        "Prepare images, covers or video",
+        "Add a call to action to every post"
+      ]
+    },
+    {
+      "id": "REVIEW",
+      "title": "Human review",
+      "description": "A person reads every draft before it goes out.",
+      "who": "me",
+      "priority": "high",
+      "depends": [
+        "DRAFT"
+      ],
+      "tasks": [
+        "Check facts, names and numbers",
+        "Edit tone and clarity",
+        "Check links, spelling and images",
+        "Approve each post for publishing"
+      ]
+    },
+    {
+      "id": "PUBLISH",
+      "title": "Publishing",
+      "description": "Posts go live on schedule.",
+      "who": "both",
+      "depends": [
+        "REVIEW"
+      ],
+      "tasks": [
+        "Schedule or publish each post",
+        "Add the link to the published post as proof",
+        "Share the post in other channels",
+        "Reply to the first comments"
+      ]
+    },
+    {
+      "id": "METRICS",
+      "title": "Metrics and next round",
+      "description": "What worked, and what to change.",
+      "kind": "milestone",
+      "who": "me",
+      "priority": "low",
+      "depends": [
+        "PUBLISH"
+      ],
+      "tasks": [
+        "Collect views, clicks and signups per post",
+        "Compare results with the goals",
+        "List the best and the weakest posts",
+        "Update topics for the next month"
+      ]
+    }
+  ],
+  "frames": [
+    {
+      "name": "Plan",
+      "members": [
+        "GOALS",
+        "TOPICS"
+      ]
+    },
+    {
+      "name": "Create",
+      "members": [
+        "DRAFT",
+        "REVIEW"
+      ]
+    },
+    {
+      "name": "Publish and learn",
+      "members": [
+        "PUBLISH",
+        "METRICS"
+      ]
+    }
+  ]
+}

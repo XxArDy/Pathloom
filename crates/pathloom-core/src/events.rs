@@ -78,6 +78,8 @@ pub enum Event {
         by: String,
         at: String,
     },
+    /// What waits for the owner changed (m11 §9): counts as in `project_info.waiting`.
+    Waiting { total: usize, approvals: usize, decisions: usize, proposals: usize, owner_tasks: usize, at: String },
     /// The task was returned: its approval was rejected (m10 §Б3). The client continues the same session.
     Task {
         task_id: String,
@@ -110,8 +112,8 @@ pub enum TaskChange {
 }
 
 /// Event types accepted by [`EventFilter`] (`--type`).
-pub const EVENT_TYPES: [&str; 10] =
-    ["hello", "stage", "board", "claims", "activity", "proposal", "agents", "approval", "decision", "task"];
+pub const EVENT_TYPES: [&str; 11] =
+    ["hello", "stage", "board", "claims", "activity", "proposal", "agents", "approval", "decision", "task", "waiting"];
 
 /// Which events `pathloom watch` prints (m10 §Б8). Empty lists = no restriction.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -166,6 +168,7 @@ impl Event {
             Event::Approval { .. } => "approval",
             Event::Decision { .. } => "decision",
             Event::Task { .. } => "task",
+            Event::Waiting { .. } => "waiting",
         }
     }
 
@@ -206,6 +209,10 @@ impl std::fmt::Display for Event {
                 Some(c) => write!(f, "{at}  decision {task_id} answered by {by}: {c}"),
                 None => write!(f, "{at}  decision {task_id} {} by {by}", if *change == DecisionChange::Asked { "asked" } else { "answered" }),
             },
+            Event::Waiting { total, approvals, decisions, proposals, owner_tasks, at } => write!(
+                f,
+                "{at}  waiting for owner: {total} (approvals {approvals}, decisions {decisions}, proposals {proposals}, tasks {owner_tasks})"
+            ),
             Event::Task { task_id, comment, reasons, by, at, .. } => {
                 write!(f, "{at}  task {task_id} returned by {by} [{}]: {comment}", reasons.join(", "))
             }
@@ -334,6 +341,8 @@ struct Tracker {
     agents_hash: Option<String>,
     claims_hash: Option<String>,
     log_offset: u64,
+    /// Last known counts of what waits for the owner (for the `waiting` event).
+    waiting: crate::approvals::Waiting,
 }
 
 fn file_hash(path: &Path) -> Option<String> {
@@ -383,6 +392,7 @@ impl Tracker {
             agents_hash: None,
             claims_hash: None,
             log_offset: 0,
+            waiting: crate::approvals::Waiting::default(),
         };
         for p in files_with_ext(&t.stages_dir, "md") {
             if let (Some(k), Some(h)) = (p.file_stem().and_then(|s| s.to_str()), file_hash(&p)) {
@@ -412,6 +422,7 @@ impl Tracker {
         t.agents_hash = file_hash(&t.agents_file);
         t.claims_hash = file_hash(&t.claims_file);
         t.log_offset = std::fs::metadata(&t.log_file).map_or(0, |m| m.len());
+        t.waiting = t.project.waiting().unwrap_or_default();
         t
     }
 
@@ -491,6 +502,15 @@ impl Tracker {
                     }
                 }
                 Kind::Log => out.extend(self.tail_log().into_iter().map(|entry| Event::Activity { entry })),
+            }
+        }
+        if out.iter().any(|e| matches!(e, Event::Stage { .. } | Event::Proposal { .. })) {
+            // A half-written stage fails to load: keep the old counts, the next notification settles it.
+            if let Ok(w) = self.project.waiting()
+                && w != self.waiting
+            {
+                self.waiting = w;
+                out.push(Event::Waiting { total: w.total, approvals: w.approvals, decisions: w.decisions, proposals: w.proposals, owner_tasks: w.owner_tasks, at: at.clone() });
             }
         }
         for e in out {

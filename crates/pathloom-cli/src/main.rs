@@ -1,6 +1,7 @@
 //! `pathloom`: CLI and MCP server for Pathloom projects.
 
 mod agenda;
+mod checks;
 mod cli;
 mod mcp;
 mod people;
@@ -10,7 +11,7 @@ mod telegram;
 mod tpl;
 
 use clap::Parser;
-use cli::{ExportCmd, AgentCmd, ApprovalCmd, BoardCmd, DecisionCmd, Cli, Cmd, GateCmd, ProposalCmd, SessionCmd, SkillCmd, StageCmd, TaskCmd, TemplateCmd};
+use cli::{ChecksCmd, ExportCmd, AgentCmd, ApprovalCmd, BoardCmd, DecisionCmd, Cli, Cmd, GateCmd, GitCmd, ProposalCmd, SessionCmd, SkillCmd, StageCmd, TaskCmd, TemplateCmd};
 use ops::{ApiError, ApiResult};
 use pathloom_core::events::{Event, EventFilter, EventWatcher, passes};
 use pathloom_core::{ApplySpec, DepSpec, Place, Project, SessionRef, StageSpec};
@@ -18,7 +19,21 @@ use serde_json::{Value, json};
 use std::io::Read;
 use std::process::ExitCode;
 
+/// `run` is one big match whose stack frame grows with every command; the 1 MiB main-thread stack on Windows
+/// is not enough, so the CLI runs on its own thread with a roomy stack.
+const STACK_BYTES: usize = 32 * 1024 * 1024;
+
 fn main() -> ExitCode {
+    match std::thread::Builder::new().stack_size(STACK_BYTES).spawn(real_main).map(std::thread::JoinHandle::join) {
+        Ok(Ok(code)) => code,
+        _ => {
+            eprintln!("error [INTERNAL]: the command panicked or could not start");
+            ExitCode::FAILURE
+        }
+    }
+}
+
+fn real_main() -> ExitCode {
     let cli = Cli::parse();
     match run(&cli) {
         Ok(code) => code,
@@ -33,13 +48,14 @@ fn main() -> ExitCode {
     }
 }
 
-/// Run `cmd` through the system shell with inherited output and record it as evidence.
-fn run_check(cmd: &str, summary: &Option<String>, log: &Option<String>, commit: &Option<String>, branch: &Option<String>) -> ApiResult<pathloom_core::Evidence> {
-    let mut e = pathloom_core::run_check(cmd, None, false).map_err(|e| ApiError::new("IO_ERROR", e.to_string()))?;
-    e.summary.clone_from(summary);
-    e.log.clone_from(log);
-    e.commit.clone_from(commit);
-    e.branch.clone_from(branch);
+/// Run `cmd` through the system shell in the current folder and record it as evidence. Pathloom writes the log
+/// and reads commit and branch from git itself (nothing is self-reported); the log tail goes to stderr.
+fn run_check(p: &Project, actor: &ops::Actor, cmd: &str, summary: &Option<String>) -> ApiResult<pathloom_core::Evidence> {
+    let cwd = std::env::current_dir().map_err(|e| ApiError::new("IO_ERROR", e.to_string()))?;
+    let timeout = std::time::Duration::from_secs(checks::DEFAULT_TIMEOUT_MIN * 60);
+    let (mut e, log) = checks::run_recorded(p, actor, &cwd, cmd, timeout)?;
+    eprintln!("{}\nlog: {log}", checks::tail(&p.root.join(&log), 40));
+    e.summary = e.summary.or_else(|| summary.clone());
     Ok(e)
 }
 
@@ -101,10 +117,53 @@ fn fmt_task(t: &Value) -> String {
     if let Some(d) = t["due"].as_str() {
         meta.push(format!("due {d}"));
     }
+    let soft: Vec<String> = list(t, "soft_pending").iter().map(|k| format!("{k} (soft)")).collect();
+    if !soft.is_empty() {
+        meta.push(format!("after: {}", soft.join(", ")));
+    }
     if let Some(by) = t["claimed_by"].as_str() {
         meta.push(format!("claimed by {by}"));
     }
     format!("{:<9} {}  ({})", s(t, "task_id"), s(t, "title"), meta.join(" · "))
+}
+
+/// Text of `task show`.
+fn fmt_task_show(v: &Value) -> String {
+    let mut o = format!(
+        "[{}] {} {}
+stage: {} {} ({})",
+        if v["done"] == true { "x" } else { " " },
+        s(v, "task_id"),
+        s(v, "title"),
+        s(v, "stage"),
+        s(v, "stage_title"),
+        s(v, "stage_status")
+    );
+    let mut line = |k: &str, x: String| {
+        if !x.is_empty() {
+            o.push_str(&format!("
+{k}: {x}"));
+        }
+    };
+    line("note", s(v, "note").to_string());
+    line("files", list(v, "files").join(", "));
+    if let Some(c) = v.get("claim") {
+        line("claimed by", format!("{} until {}", s(c, "agent"), s(c, "expires_at")));
+    }
+    if let Some(e) = v.get("evidence") {
+        let cmd = if s(e, "command").is_empty() { s(e, "link").to_string() } else { format!("{} (exit {})", s(e, "command"), e["exit_code"]) };
+        line("proof", format!("{cmd} by {}", s(e, "by")));
+    }
+    if let Some(r) = v.get("run_stats") {
+        line("check runs", format!("{} passed{}", s(r, "pass_rate"), if r["flaky"] == true { " · flaky" } else { "" }));
+    }
+    if let Some(r) = v.get("review") {
+        let open = r["findings"].as_array().map_or(0, |f| f.iter().filter(|x| x["fixed"] != true).count());
+        line("review", format!("round {} {}, {open} open finding(s)", r["round"], if r["passed"] == true { "passed" } else { "open" }));
+    }
+    let shots = v["shots"].as_array().map_or(0, Vec::len);
+    line("screenshots", if shots > 0 { shots.to_string() } else { String::new() });
+    o
 }
 
 fn spec_for_stage(key: &str, f: impl FnOnce(&mut StageSpec)) -> ApplySpec {
@@ -124,10 +183,9 @@ fn read_spec_text(file: &str) -> ApiResult<String> {
     }
 }
 
-/// `uk` when the locale env says Ukrainian (titles in `template list`).
+/// Language of `template list` titles: the system language.
 fn lang_hint() -> Option<String> {
-    let l = std::env::var("LC_ALL").or_else(|_| std::env::var("LANG")).unwrap_or_default();
-    l.starts_with("uk").then(|| "uk".into())
+    Some(pathloom_core::system_lang().into())
 }
 
 #[allow(clippy::too_many_lines)]
@@ -206,9 +264,8 @@ fn run(cli: &Cli) -> ApiResult<ExitCode> {
         }
         Cmd::Stage(StageCmd::RenameKey { key, new_key }) => {
             let p = open(cli)?;
-            let s = p.rename_stage_key(key, new_key)?;
-            let file = p.stage_rel_path(&s.key);
-            let e = ops::entry("rename_key", format!("{key} renamed to {new_key}"), vec![s.key.clone()], vec![], vec![file]);
+            let (s, files) = p.rename_stage_key_files(key, new_key)?;
+            let e = ops::entry("rename_key", format!("{key} renamed to {new_key}"), vec![s.key.clone()], vec![], files);
             let v = ops::log(&p, &actor, e, json!({"from": key, "to": s.key}));
             emit(cli, &v, || format!("Renamed {key} to {new_key}"));
         }
@@ -295,7 +352,18 @@ fn run(cli: &Cli) -> ApiResult<ExitCode> {
             let done = matches!(cli.command, Cmd::Task(TaskCmd::Done { .. }));
             let p = open(cli)?;
             let evidence = match &cli.command {
-                Cmd::Task(TaskCmd::Done { run: Some(cmd), summary, log, commit, branch, .. }) => Some(run_check(cmd, summary, log, commit, branch)?),
+                Cmd::Task(TaskCmd::Done { run: Some(cmd), summary, link, .. }) => {
+                    let mut e = run_check(&p, &actor, cmd, summary)?;
+                    checks::record_run(&p, task_id, &e);
+                    e.link.clone_from(link);
+                    Some(e)
+                }
+                Cmd::Task(TaskCmd::Done { link: Some(l), summary, .. }) => {
+                    Some(pathloom_core::Evidence { link: Some(l.clone()), summary: summary.clone(), ..Default::default() })
+                }
+                Cmd::Task(TaskCmd::Done { summary: Some(_), .. }) => {
+                    return Err(ApiError::new("INVALID_SPEC", "--summary needs --run or --link"));
+                }
                 _ => None,
             };
             if let Some(e) = evidence.as_ref().filter(|e| !e.passed()) {
@@ -322,12 +390,20 @@ fn run(cli: &Cli) -> ApiResult<ExitCode> {
                 )
             });
         }
+        Cmd::Task(TaskCmd::Show { task_id }) => {
+            let v = ops::task_show(&open(cli)?, task_id)?;
+            emit(cli, &v, || fmt_task_show(&v));
+        }
+        Cmd::Task(TaskCmd::Shot { task_id, path, label, theme, caption }) => {
+            let v = ops::add_shot(&open(cli)?, &actor, task_id, path, label.as_deref(), theme.as_deref(), caption.as_deref())?;
+            emit(cli, &v, || format!("Screenshot added to {task_id}: {}", v["shot"]["path"].as_str().unwrap_or("")));
+        }
         Cmd::Task(TaskCmd::Status { task_id, step, branch, sha, evidence }) => {
             let v = ops::set_task_status(&open(cli)?, &actor, task_id, step, branch.as_deref(), sha.as_deref(), evidence)?;
             emit(cli, &v, || format!("{task_id} status: {step}"));
         }
-        Cmd::Commits { stage, limit } => {
-            let v = ops::commits(&open(cli)?, stage.as_deref(), *limit)?;
+        Cmd::Commits { stage, task, limit } => {
+            let v = ops::commits(&open(cli)?, stage.as_deref(), task.as_deref(), *limit)?;
             emit(cli, &v, || {
                 let rows: Vec<String> = v["commits"]
                     .as_array()
@@ -348,7 +424,7 @@ fn run(cli: &Cli) -> ApiResult<ExitCode> {
                 state_at: None,
             });
             let actor = actor.clone().with_session(session)?;
-            let d = pathloom_core::Delegation { by: by.clone(), parent: parent.clone(), branch: branch.clone(), worktree: worktree.clone() };
+            let d = pathloom_core::Delegation { by: by.clone(), parent: parent.clone(), branch: branch.clone(), worktree: worktree.clone(), conn: None };
             let v = ops::claim_task(&open(cli)?, &actor, task_id, ops::parse_ttl(ttl)?, note, &d)?;
             emit(cli, &v, || format!("Claimed {task_id} for {} until {}", actor.name, s(&v, "expires_at")));
         }
@@ -369,7 +445,14 @@ fn run(cli: &Cli) -> ApiResult<ExitCode> {
             let p = open(cli)?;
             let st = p.load_stage(key)?;
             let check = st.check.clone().ok_or_else(|| ApiError::new("INVALID_SPEC", format!("{key} has no `check` command")))?;
-            let ev = run_check(&check, &None, &None, &None, &None)?;
+            // An agent can set a gate's `check`: only the owner's allow-list may run it.
+            if !p.checks().iter().any(|c| c.trim() == check.trim()) {
+                return Err(ApiError::new(
+                    "FORBIDDEN",
+                    format!("gate {key} runs `{check}`, which is not on the owner's allow-list: review it, then run: pathloom checks add \"{check}\""),
+                ));
+            }
+            let ev = run_check(&p, &actor, &check, &None)?;
             let v = ops::set_gate(&p, &actor, key, ev)?;
             emit(cli, &v, || {
                 if v["passed"] == true { format!("Gate {key} passed") } else { format!("Gate {key} FAILED: `{check}`") }
@@ -431,12 +514,14 @@ fn run(cli: &Cli) -> ApiResult<ExitCode> {
 {}", list(i, "stages").len(), list(i, "stages").join(", "), i["tasks"], fmt_submit(&v))
             });
         }
-        Cmd::Export(sub) => {
-            let (fmt, out) = match sub {
-                ExportCmd::Md(o) => ("md", o),
-                ExportCmd::Csv(o) => ("csv", o),
-                ExportCmd::Github(o) => ("github", o),
-                ExportCmd::Html(o) => ("html", o),
+        Cmd::Export(args) => {
+            let (fmt, out) = match (&args.cmd, &args.format) {
+                (Some(ExportCmd::Md(o)), _) => ("md", o),
+                (Some(ExportCmd::Csv(o)), _) => ("csv", o),
+                (Some(ExportCmd::Github(o)), _) => ("github", o),
+                (Some(ExportCmd::Html(o)), _) => ("html", o),
+                (None, Some(f)) => (f.as_str(), &args.out),
+                (None, None) => return Err(ApiError::new("INVALID_SPEC", "say the format: `export md|csv|github|html` or `export --format md`")),
             };
             let v = ops::export_plan(&open(cli)?, fmt)?;
             let text = s(&v, "text");
@@ -517,8 +602,9 @@ fn run(cli: &Cli) -> ApiResult<ExitCode> {
             emit(cli, &v, || format!("Comment added to {key}"));
         }
         Cmd::Next { limit } => {
-            let tasks = open(cli)?.next_tasks_for(*limit, Some(&actor.name))?;
-            let v = ops::next_result(json!(tasks));
+            let p = open(cli)?;
+            let tasks = p.next_tasks_for(*limit, Some(&actor.name))?;
+            let v = ops::next_result(&p, json!(tasks));
             emit(cli, &v, || {
                 if tasks.is_empty() {
                     return "Nothing to do right now.".into();
@@ -795,7 +881,57 @@ not applied (see result)." } else { "
             let path = ops::install_skill(&root, dir, *force)?;
             emit(cli, &json!({"path": path.to_string_lossy()}), || format!("Wrote {}", path.display()));
         }
-        Cmd::Mcp { read_only } => {
+        Cmd::Git(GitCmd::AutoCommit { value }) => {
+            let on = matches!(value, cli::OnOff::On);
+            let v = ops::set_auto_commit(&mut open(cli)?, on)?;
+            emit(cli, &v, || format!("auto_commit {}", if on { "on" } else { "off" }));
+        }
+        Cmd::Checks(c) => {
+            let p = open(cli)?;
+            let v = match c {
+                ChecksCmd::List => checks::list(&p),
+                ChecksCmd::Add { command } => checks::change(&p, command, true)?,
+                ChecksCmd::Remove { command } => checks::change(&p, command, false)?,
+            };
+            emit(cli, &v, || {
+                let l = list(&v, "checks");
+                let mut out = if l.is_empty() { "No checks allowed. Add one: pathloom checks add \"cargo test\"".into() } else { l.join("\n") };
+                if matches!(c, ChecksCmd::Add { .. }) {
+                    out.push_str("\nNote: agents can now run this command, and anything it starts (npm and cargo scripts they can edit): that is code execution on this machine.");
+                }
+                out
+            });
+        }
+        Cmd::Review { task_id, findings, severity, fixed, pass, force } => {
+            let sev: pathloom_core::Severity = match severity.as_deref() {
+                None => pathloom_core::Severity::default(),
+                Some(x) => serde_json::from_value(json!(x)).map_err(|_| ApiError::new("INVALID_SPEC", format!("unknown severity `{x}` (high|med|low)")))?,
+            };
+            let new: Vec<pathloom_core::NewFinding> = findings.iter().map(|t| pathloom_core::NewFinding { text: t.clone(), severity: sev }).collect();
+            let v = ops::review_task(&open(cli)?, &actor, task_id, &new, fixed, pass.then_some(true), *force)?;
+            emit(cli, &v, || {
+                let open_n = v["open"].as_array().map_or(0, Vec::len);
+                format!("Review of {task_id}: round {} {}, {open_n} open finding(s)", v["round"], if v["passed"] == true { "passed" } else { "open" })
+            });
+        }
+        Cmd::Resume => {
+            let v = ops::resume(&open(cli)?, &actor)?;
+            emit(cli, &v, || {
+                format!(
+                    "{}\nclaims: {} · recent: {} · next: {} · waiting for you: {}",
+                    s(&v["project"], "name"),
+                    v["my_claims"].as_array().map_or(0, Vec::len),
+                    v["my_recent"].as_array().map_or(0, Vec::len),
+                    v["next"].as_array().map_or(0, Vec::len),
+                    v["waiting"]["total"]
+                )
+            });
+        }
+        Cmd::Report { days, lang, md } => {
+            let v = agenda::report(&open(cli)?, *days, lang.as_deref())?;
+            emit(cli, &v, || s(&v, if *md { "markdown" } else { "text" }).to_string());
+        }
+        Cmd::Mcp { read_only, tools } => {
             // Start even without a project (e.g. a user-wide MCP config in a fresh folder): tools report
             // NOT_FOUND until `init_project` creates one in this folder.
             let root = match ops::locate_root(cli.project.as_deref()) {
@@ -810,7 +946,7 @@ not applied (see result)." } else { "
                 ops::open_project(&root)?;
             }
             let author = (cli.author != "agent").then(|| cli.author.clone());
-            mcp::run(root, *read_only, author).map_err(|e| ApiError::new("IO_ERROR", e))?;
+            mcp::run(root, *read_only, author, tools).map_err(|e| ApiError::new("IO_ERROR", e))?;
         }
     }
     Ok(ExitCode::SUCCESS)

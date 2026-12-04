@@ -26,7 +26,7 @@ pub fn user_templates_dir() -> Option<PathBuf> {
 /// (id, title en, description en, title uk, description uk, en json, uk json)
 type Builtin = (&'static str, &'static str, &'static str, &'static str, &'static str, &'static str, &'static str);
 
-const BUILTIN: [Builtin; 4] = [
+const BUILTIN: [Builtin; 10] = [
     (
         "product-launch", "Product launch", "From positioning and beta to launch day.",
         "Запуск продукту", "Від позиціонування та бети до дня запуску.",
@@ -46,6 +46,36 @@ const BUILTIN: [Builtin; 4] = [
         "course", "Online course", "From audience and syllabus to open enrollment.",
         "Навчальний курс", "Від аудиторії та програми до відкриття набору.",
         include_str!("../templates/course.en.json"), include_str!("../templates/course.uk.json"),
+    ),
+    (
+        "content-plan", "Content plan", "From audience and topics to published posts and metrics.",
+        "План контенту", "Від аудиторії й тем до опублікованих матеріалів і метрик.",
+        include_str!("../templates/content-plan.en.json"), include_str!("../templates/content-plan.uk.json"),
+    ),
+    (
+        "research", "Research", "From the question and sources to the final report.",
+        "Дослідження", "Від питання й джерел до фінального звіту.",
+        include_str!("../templates/research.en.json"), include_str!("../templates/research.uk.json"),
+    ),
+    (
+        "test-plan", "Test plan", "From scope and scenarios to bug reports and sign-off.",
+        "План тестування", "Від обсягу й сценаріїв до звітів про баги та підпису.",
+        include_str!("../templates/test-plan.en.json"), include_str!("../templates/test-plan.uk.json"),
+    ),
+    (
+        "design-sprint", "Design", "From brief and variants to mockups and handoff.",
+        "Дизайн", "Від брифу й варіантів до макетів і передачі.",
+        include_str!("../templates/design-sprint.en.json"), include_str!("../templates/design-sprint.uk.json"),
+    ),
+    (
+        "client-project", "Client project", "From brief and approval to delivery and invoice.",
+        "Проєкт для клієнта", "Від брифу й погодження до здачі та рахунку.",
+        include_str!("../templates/client-project.en.json"), include_str!("../templates/client-project.uk.json"),
+    ),
+    (
+        "software-feature", "Software feature", "From spec and tests to code review and release.",
+        "Функція в коді", "Від специфікації й тестів до рев'ю та релізу.",
+        include_str!("../templates/software-feature.en.json"), include_str!("../templates/software-feature.uk.json"),
     ),
 ];
 

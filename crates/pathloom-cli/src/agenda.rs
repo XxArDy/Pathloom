@@ -43,6 +43,19 @@ pub fn digest(p: &Project, since: Option<&str>) -> ApiResult<Value> {
     Ok(v)
 }
 
+/// Progress in plain words for owners and stand-ups: what was done in the last `days` days, risks (overdue and
+/// blocked stages), what waits for the owner, and a one-line `text` (`lang` en|uk, default: system language).
+pub fn report(p: &Project, days: u32, lang: Option<&str>) -> ApiResult<Value> {
+    let r = p.report(days, &local_today())?;
+    let lang = pathloom_core::resolve_lang(lang);
+    let done: Vec<Value> = r.done.iter().map(|d| json!({"task_id": d.task_id, "title": d.title, "at": d.at})).collect();
+    Ok(json!({
+        "days": r.days, "done_count": done.len(), "done": done,
+        "risks": {"overdue": r.overdue, "blocked": r.blocked},
+        "waiting": r.waiting, "text": r.text(lang), "markdown": r.to_markdown(lang),
+    }))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

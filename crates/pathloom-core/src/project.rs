@@ -8,6 +8,7 @@ use crate::status::cycle_for_link;
 use std::path::{Path, PathBuf};
 
 const CONFIG: &str = ".pathloom/project.toml";
+const LOCAL: &str = ".pathloom/local.toml";
 const BOARD_SUFFIX: &str = ".board.json";
 
 const PLAN_LOCK: &str = ".pathloom/plan.lock";
@@ -15,6 +16,7 @@ const PLAN_LOCK: &str = ".pathloom/plan.lock";
 /// by [`Project::ensure_gitignore`]). An untracked `owner-queue.jsonl` would also keep git mode "dirty".
 pub(crate) const IGNORED: &[&str] = &[
     "cache/", "proposals/", "log/", "claims.json", "claims.lock", "plan.lock", "history/", "owner-queue.jsonl", "telegram.json",
+    "checks/", "artifacts/", "local.toml", "runs.jsonl",
 ];
 
 /// Held while a plan file is read-modified-written; see [`Project::lock_plan`].
@@ -124,6 +126,7 @@ impl Project {
             agent_changes: AgentChanges::Auto,
             require_evidence: false,
             git: None,
+            checks: vec![],
             telegram: None,
             require_approval: false,
             allow_client_answers: false,
@@ -163,29 +166,116 @@ impl Project {
         self.update_config("allow_client_answers", on.then(|| true.into()))
     }
 
-    /// Sets (or, with an empty `read_ref`, removes) the `git` setting; saves `.pathloom/project.toml`.
+    /// Sets (or, with an empty `read_ref`, removes) the read-from-ref setting; saves `.pathloom/project.toml`.
+    /// `auto_commit` in the same `[git]` table is kept.
     pub fn set_git_config(&mut self, read_ref: &str, fetch_interval_secs: u64) -> Result<()> {
-        let read_ref = read_ref.trim();
-        let git = (!read_ref.is_empty()).then(|| {
-            let mut t = toml_edit::InlineTable::new();
-            t.insert("read_ref", read_ref.into());
-            t.insert("fetch_interval_secs", (fetch_interval_secs.max(10) as i64).into());
-            toml_edit::Value::InlineTable(t)
-        });
-        self.update_config("git", git)
+        let read_ref = read_ref.trim().to_string();
+        self.patch_git(move |t| {
+            if read_ref.is_empty() {
+                t.remove("read_ref");
+                t.remove("fetch_interval_secs");
+            } else {
+                t.insert("read_ref", toml_edit::value(read_ref));
+                t.insert("fetch_interval_secs", toml_edit::value(fetch_interval_secs.max(10) as i64));
+            }
+        })
+    }
+
+    /// Turns `[git] auto_commit` on or off; saves `.pathloom/project.toml`.
+    pub fn set_auto_commit(&mut self, on: bool) -> Result<()> {
+        self.patch_git(move |t| {
+            if on {
+                t.insert("auto_commit", toml_edit::value(true));
+            } else {
+                t.remove("auto_commit");
+            }
+        })
+    }
+
+    /// The `run_check` allow-list of this machine (`checks` in `.pathloom/local.toml`, git-ignored). It is not
+    /// in the tracked `project.toml`: a commit must not be able to grant code execution.
+    pub fn checks(&self) -> Vec<String> {
+        let doc = std::fs::read_to_string(self.root.join(LOCAL)).ok().and_then(|t| t.parse::<toml_edit::DocumentMut>().ok());
+        let arr = doc.as_ref().and_then(|d| d.get("checks")).and_then(|c| c.as_array());
+        arr.map(|a| a.iter().filter_map(|v| v.as_str().map(String::from)).collect()).unwrap_or_default()
+    }
+
+    /// Warning when the tracked `project.toml` still has a `checks` list: it is ignored.
+    pub fn ignored_checks_warning(&self) -> Option<String> {
+        (!self.config.checks.is_empty()).then(|| {
+            format!("`checks` in {CONFIG} is ignored (a commit could add any command): move it to {LOCAL} with `pathloom checks add`")
+        })
+    }
+
+    /// Adds a command to the `checks` allow-list (`run_check`) in `.pathloom/local.toml`; already listed is a no-op.
+    /// Whoever can run a listed command, or edit what it runs (npm and cargo scripts), has code execution.
+    pub fn add_check(&self, cmd: &str) -> Result<()> {
+        let cmd = cmd.trim();
+        if !(1..=500).contains(&cmd.chars().count()) || cmd.contains(['\n', '\r']) {
+            return Err(Error::InvalidSpec("check command must be 1-500 characters on one line".into()));
+        }
+        let mut list = self.checks();
+        if !list.iter().any(|c| c == cmd) {
+            list.push(cmd.into());
+        }
+        self.set_checks(&list)
+    }
+
+    /// Removes a command from the `checks` allow-list; not listed is [`Error::NotFound`].
+    pub fn remove_check(&self, cmd: &str) -> Result<()> {
+        let cmd = cmd.trim();
+        let all = self.checks();
+        let list: Vec<String> = all.iter().filter(|c| c.as_str() != cmd).cloned().collect();
+        if list.len() == all.len() {
+            return Err(Error::NotFound(format!("check `{cmd}`")));
+        }
+        self.set_checks(&list)
+    }
+
+    fn set_checks(&self, list: &[String]) -> Result<()> {
+        let _lock = self.lock_plan()?;
+        self.ensure_gitignore();
+        let path = self.root.join(LOCAL);
+        let mut doc: toml_edit::DocumentMut = match std::fs::read_to_string(&path) {
+            Ok(t) => t.parse().map_err(|e| parse_err(&path, e))?,
+            Err(_) => toml_edit::DocumentMut::new(),
+        };
+        let arr: toml_edit::Array = list.iter().map(String::as_str).collect();
+        doc["checks"] = toml_edit::value(arr);
+        write_atomic(&path, doc.to_string().as_bytes())
     }
 
     /// Patch one key of `project.toml` in place: comments, unknown keys and external edits survive.
     fn update_config(&mut self, key: &str, value: Option<toml_edit::Value>) -> Result<()> {
-        let _lock = self.lock_plan()?;
-        let path = self.root.join(CONFIG);
-        let mut doc: toml_edit::DocumentMut = read_text(&path)?.parse().map_err(|e| parse_err(&path, e))?;
-        match value {
+        self.patch_config(|doc| match value {
             Some(v) => doc[key] = toml_edit::value(v),
             None => {
                 doc.remove(key);
             }
-        }
+        })
+    }
+
+    /// Edit the `[git]` table (created when missing, removed when it ends up empty).
+    fn patch_git(&mut self, f: impl FnOnce(&mut dyn toml_edit::TableLike)) -> Result<()> {
+        self.patch_config(|doc| {
+            if doc.get("git").and_then(|i| i.as_table_like()).is_none() {
+                doc["git"] = toml_edit::table();
+            }
+            let empty = doc["git"].as_table_like_mut().is_none_or(|t| {
+                f(t);
+                t.is_empty()
+            });
+            if empty {
+                doc.remove("git");
+            }
+        })
+    }
+
+    fn patch_config(&mut self, f: impl FnOnce(&mut toml_edit::DocumentMut)) -> Result<()> {
+        let _lock = self.lock_plan()?;
+        let path = self.root.join(CONFIG);
+        let mut doc: toml_edit::DocumentMut = read_text(&path)?.parse().map_err(|e| parse_err(&path, e))?;
+        f(&mut doc);
         let text = doc.to_string();
         let config: ProjectConfig = toml::from_str(&text).map_err(|e| parse_err(&path, e))?;
         write_atomic(&path, text.as_bytes())?;
@@ -210,9 +300,20 @@ impl Project {
         Ok(Project { root: root.to_path_buf(), config })
     }
 
-    /// Search `start` and its ancestors for a project.
+    /// Search `start` and its ancestors for a project. Inside a linked git worktree (`git worktree add`) the plan of
+    /// the main checkout wins, even when the worktree has its own copy of a committed `.pathloom/`: agents in
+    /// worktrees share one plan. The worktree must be listed by the main checkout (see `gitsrc::linked_worktree`).
     pub fn find(start: &Path) -> Result<Project> {
-        start.ancestors().find(|d| d.join(CONFIG).is_file()).map_or(Err(Error::NotAProject), Project::open)
+        if let Some((top, main)) = crate::gitsrc::linked_worktree(start)
+            && let Ok(rel) = std::fs::canonicalize(start).and_then(|s| s.strip_prefix(&top).map(Path::to_path_buf).map_err(std::io::Error::other))
+            && let Some(d) = main.join(rel).ancestors().take_while(|d| d.starts_with(&main)).find(|d| d.join(CONFIG).is_file())
+        {
+            return Project::open(d);
+        }
+        match start.ancestors().find(|d| d.join(CONFIG).is_file()) {
+            Some(d) => Project::open(d),
+            None => Err(Error::NotAProject),
+        }
     }
 
     pub fn plan_dir(&self) -> PathBuf {

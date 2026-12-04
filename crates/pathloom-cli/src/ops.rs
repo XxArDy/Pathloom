@@ -127,7 +127,7 @@ pub fn list_stages(p: &Project, f: &StageFilter, limit: usize, cursor: Option<&s
         None => None,
     };
     let q = f.query.as_deref().map(str::to_lowercase);
-    let views: Vec<StageView> = stage_views(&p.load_stages()?)
+    let views: Vec<StageView> = stage_views(&pathloom_core::plan_sorted(p.load_stages()?))
         .into_iter()
         .filter(|v| f.status.is_none_or(|s| s == v.status))
         .filter(|v| f.who.as_ref().is_none_or(|w| *w == v.stage.who))
@@ -157,19 +157,68 @@ pub fn get_stage(p: &Project, key: &str) -> ApiResult<Value> {
         o.insert("status".into(), to_v(&view.status));
         o.insert("progress".into(), json!({"done": view.progress.0, "total": view.progress.1}));
     }
-    let claims: Vec<_> = p.claims()?.into_iter().filter(|c| stage_key(&c.task_id) == key).collect();
+    let now = pathloom_core::now_secs();
+    let claims: Vec<Value> = p
+        .claims()?
+        .into_iter()
+        .filter(|c| stage_key(&c.task_id) == key)
+        .map(|c| {
+            let mut j = to_v(&c);
+            j["connected"] = json!(c.is_connected(now));
+            j
+        })
+        .collect();
     if let Some(o) = v.as_object_mut() {
         o.insert("hash".into(), json!(hash));
-        o.insert("claims".into(), to_v(&claims));
+        o.insert("claims".into(), json!(claims));
+        let runs: serde_json::Map<String, Value> =
+            stage.task_ids().iter().filter_map(|t| crate::checks::run_stats(p, t).map(|s| (t.to_string(), s))).collect();
+        if !runs.is_empty() {
+            o.insert("run_stats".into(), Value::Object(runs));
+        }
     }
     Ok(v)
 }
 
+/// One task in full (`pathloom task show`): title, state, note, files, proof, review, shots, claim, check history.
+pub fn task_show(p: &Project, task_id: &str) -> ApiResult<Value> {
+    let key = stage_key(task_id);
+    let nf = || pathloom_core::Error::NotFound(format!("task {task_id}"));
+    let stage = p.load_stage(&key).map_err(|_| nf())?;
+    let task = stage.tasks.iter().flat_map(|t| std::iter::once(t).chain(t.sub.iter())).find(|t| t.id == task_id).ok_or_else(nf)?;
+    let all = p.load_stages()?;
+    let view = stage_views(&all).into_iter().find(|v| v.stage.key == key);
+    let mut v = json!({
+        "task_id": task_id, "title": task.title, "done": task.is_done(), "stage": key, "stage_title": stage.title,
+        "stage_status": view.map(|v| to_v(&v.status)),
+    });
+    let info = stage.task_info.get(task_id).map(to_v).unwrap_or_else(|| json!({}));
+    if let (Some(o), Some(i)) = (v.as_object_mut(), info.as_object()) {
+        o.extend(i.iter().map(|(k, x)| (k.clone(), x.clone())));
+    }
+    if let Some(e) = stage.evidence.get(task_id) {
+        v["evidence"] = to_v(e);
+    }
+    if let Some(c) = p.claims()?.into_iter().find(|c| c.task_id == task_id) {
+        v["claim"] = to_v(&c);
+    }
+    if let Some(r) = crate::checks::run_stats(p, task_id) {
+        v["run_stats"] = r;
+    }
+    Ok(v)
+}
+
+/// Stage counts per computed status.
+fn stage_counts(stages: &[Stage]) -> Value {
+    let statuses = compute_statuses(stages);
+    let count = |s: Status| statuses.values().filter(|x| **x == s).count();
+    json!({"total": stages.len(), "done": count(Status::Done), "active": count(Status::Active),
+           "ready": count(Status::Ready), "blocked": count(Status::Blocked)})
+}
+
 pub fn project_info(p: &Project, read_only: bool) -> ApiResult<Value> {
     let (stages, unreadable) = p.load_stages_report()?;
-    let statuses = compute_statuses(&stages);
-    let count = |s: Status| statuses.values().filter(|x| **x == s).count();
-    Ok(json!({
+    let mut info = json!({
         "name": p.config.name, "root": p.root.to_string_lossy(), "plan_dir": p.config.plan_dir,
         "protocol": pathloom_core::PROTOCOL, "version": env!("CARGO_PKG_VERSION"),
         "capabilities": capabilities(read_only),
@@ -178,12 +227,16 @@ pub fn project_info(p: &Project, read_only: bool) -> ApiResult<Value> {
         "read_only": read_only,
         "agents": p.agents()?,
         "boards": p.list_boards()?,
-        "stages": {"total": stages.len(), "done": count(Status::Done), "active": count(Status::Active),
-                   "ready": count(Status::Ready), "blocked": count(Status::Blocked)},
+        "stages": stage_counts(&stages),
         "next": p.next_tasks(5)?,
+        "waiting": p.waiting()?,
         "pending_proposals": p.list_proposals()?.len(),
         "unreadable_files": unreadable,
-    }))
+    });
+    if let Some(w) = p.ignored_checks_warning() {
+        info["warnings"] = json!([w]);
+    }
+    Ok(info)
 }
 
 pub fn search(p: &Project, query: &str, limit: usize) -> ApiResult<Value> {
@@ -284,7 +337,7 @@ fn decide_proposal_as(p: &Project, a: &Actor, action: &str, id: &str, approve: b
 pub fn parse_spec_value(v: &Value) -> ApiResult<ApplySpec> {
     match v {
         Value::String(s) => Ok(Project::parse_spec(s)?),
-        other => serde_json::from_value(other.clone()).map_err(|e| ApiError::new("INVALID_SPEC", e.to_string())),
+        other => serde_json::from_value(other.clone()).map_err(|e| ApiError::new("INVALID_SPEC", pathloom_core::explain_spec_error(&e.to_string()))),
     }
 }
 
@@ -305,6 +358,11 @@ pub fn set_task(
     let evidence = evidence.map(|mut e| {
         if e.by.trim().is_empty() {
             e.by.clone_from(&a.name);
+        }
+        if done && e.commit.as_deref().is_none_or(|c| c.trim().is_empty()) {
+            // No commit given: the newest commit that names the task is the best proof of what ran.
+            let keys = p.load_stages().map(|v| v.into_iter().map(|s| s.key).collect()).unwrap_or_default();
+            e.commit = pathloom_core::commits::latest_for_task(&p.root, task_id, &keys);
         }
         e
     });
@@ -330,6 +388,83 @@ pub fn set_task(
     };
     let e = entry(action, summary, vec![s.key.clone()], vec![task_id.into()], vec![stage_file(p, &s.key)]);
     Ok(log(p, a, e, v))
+}
+
+/// Record review work on a task (`review_task`): new findings open a round, `fixed` ids are marked, `passed` closes.
+pub fn review_task(
+    p: &Project,
+    a: &Actor,
+    task_id: &str,
+    findings: &[pathloom_core::NewFinding],
+    fixed: &[u32],
+    passed: Option<bool>,
+    force: bool,
+) -> ApiResult<Value> {
+    // An agent must not pass its own review: someone else (a reviewer agent or the owner) closes it.
+    if passed == Some(true) && p.claims()?.iter().any(|c| c.task_id == task_id && c.agent == a.name) {
+        return Err(ApiError::new(
+            "FORBIDDEN",
+            format!("{} holds the claim on {task_id}: another agent or the owner must pass the review", a.name),
+        ));
+    }
+    if passed == Some(true) && !force {
+        let current = p.load_stage(pathloom_core::stage_key_of(task_id)).ok().and_then(|s| s.task_info.get(task_id).and_then(|i| i.review.clone()));
+        let open = current.map_or(0, |r| r.open().iter().filter(|f| !fixed.contains(&f.id)).count()) + findings.len();
+        if open > 0 {
+            return Err(ApiError::new(
+                "OPEN_FINDINGS",
+                format!("{task_id} has {open} open finding(s): fix them first, or pass anyway with --force (force: true)"),
+            ));
+        }
+    }
+    let s = p.review_task(task_id, findings, fixed, passed, &a.name)?;
+    let r = s.task_info.get(task_id).and_then(|i| i.review.clone()).unwrap_or_default();
+    let open: Vec<&pathloom_core::Finding> = r.open();
+    let v = json!({"task_id": task_id, "round": r.round, "passed": r.passed, "open": open, "findings": r.findings.len()});
+    let state = if r.passed { "passed" } else { "open" };
+    let summary = format!("review of {task_id}: round {} {state}, {} open finding(s)", r.round, open.len());
+    Ok(task_log(p, a, "review_task", summary, &s, task_id, v))
+}
+
+/// Attach a screenshot to a task (`add_artifact`).
+pub fn add_shot(p: &Project, a: &Actor, task_id: &str, path: &str, label: Option<&str>, theme: Option<&str>, caption: Option<&str>) -> ApiResult<Value> {
+    let (s, shot) = p.add_shot(task_id, path, label, theme, caption, &a.name)?;
+    let n = s.task_info.get(task_id).map_or(0, |i| i.shots.len());
+    let v = json!({"task_id": task_id, "shot": shot, "shots": n});
+    Ok(task_log(p, a, "add_artifact", format!("screenshot on {task_id}: {}", shot.path), &s, task_id, v))
+}
+
+/// `pathloom git auto-commit on|off` (owner command, not logged). In a git repo the changed `project.toml` is
+/// committed by itself, so the switch does not leave the tree dirty (`commit` / `commit_warning` in the result).
+pub fn set_auto_commit(p: &mut Project, on: bool) -> ApiResult<Value> {
+    p.set_auto_commit(on)?;
+    let mut v = json!({"auto_commit": on});
+    if p.root.join(".git").exists() {
+        let msg = format!("Pathloom: auto-commit {}", if on { "on" } else { "off" });
+        match pathloom_core::gitsrc::commit_paths(&p.root, &[".pathloom/project.toml"], &msg) {
+            Ok(Some(sha)) => v["commit"] = json!(sha),
+            Ok(None) => {}
+            Err(e) => v["commit_warning"] = json!(format!("project.toml not committed: {e}")),
+        }
+    }
+    Ok(v)
+}
+
+/// One call for a session start: project, the caller's claims and recent actions, next tasks, what waits, counts.
+pub fn resume(p: &Project, a: &Actor) -> ApiResult<Value> {
+    let stages = p.load_stages()?;
+    let claims = claims(p)?;
+    let mine: Vec<&Value> = claims["claims"].as_array().into_iter().flatten().filter(|c| c["agent"] == a.name.as_str()).collect();
+    let recent: Vec<LogEntry> = p.read_log(0, None)?.into_iter().filter(|e| e.author == a.name).take(10).collect();
+    Ok(json!({
+        "project": {"name": p.config.name, "root": p.root.to_string_lossy(), "agent_changes": to_v(&p.config.agent_changes),
+                    "require_evidence": p.config.require_evidence, "require_approval": p.config.require_approval},
+        "my_claims": mine,
+        "my_recent": recent,
+        "next": p.next_tasks_for(5, Some(&a.name))?,
+        "waiting": p.waiting()?,
+        "stages": stage_counts(&stages),
+    }))
 }
 
 /// With `require_evidence` on, refuse closing these tasks (of `kind: stage` stages) without evidence.
@@ -646,7 +781,28 @@ pub fn log(p: &Project, a: &Actor, mut e: LogEntry, mut v: Value) -> Value {
     {
         o.insert("log_warning".into(), json!(format!("activity log not written: {err}")));
     }
+    auto_commit(p, &e, &mut v);
     v
+}
+
+/// `[git] auto_commit`: commit exactly the files of the logged action (never other changes). The result gets
+/// `commit` (sha) on success or `commit_warning`; a failure never fails the action.
+fn auto_commit(p: &Project, e: &LogEntry, v: &mut Value) {
+    // A proposal only writes preview files (and the owner may be editing the plan): nothing to commit.
+    // Paths come from logged, editable data: only files inside the plan folder are ever committed.
+    let files: Vec<&str> = e.files.iter().map(String::as_str).filter(|f| p.is_plan_rel(f)).collect();
+    if !p.config.git.as_ref().is_some_and(|g| g.auto_commit) || e.action == "propose" || files.is_empty() {
+        return;
+    }
+    let msg = format!("Pathloom: {}", e.summary.replace(['\r', '\n'], " "));
+    let (key, val) = match pathloom_core::gitsrc::commit_paths(&p.root, &files, &msg) {
+        Ok(Some(sha)) => ("commit", json!(sha)),
+        Ok(None) => return,
+        Err(err) => ("commit_warning", json!(format!("auto-commit failed: {err}"))),
+    };
+    if let Some(o) = v.as_object_mut() {
+        o.insert(key.into(), val);
+    }
 }
 
 pub fn entry(action: &str, summary: impl Into<String>, stages: Vec<String>, tasks: Vec<String>, files: Vec<String>) -> LogEntry {
@@ -697,19 +853,36 @@ pub fn log_submit(p: &Project, a: &Actor, action: &str, spec: &ApplySpec, v: Val
 /// Told to agents by `next` (and the MCP server instructions): the claim is what the user sees on the board.
 pub const CLAIM_HINT: &str = "Claim the task you pick (claim_task / `pathloom task claim <ID>`) before you start: the user watches the board and sees only claimed tasks as being worked on. set_task done releases the claim.";
 
+/// `who` of a stage that belongs to the owner: `me` or `human:<name>`.
+fn is_owner_who(who: &str) -> bool {
+    who == "me" || who.starts_with("human:")
+}
+
 /// `next` result `{tasks}` plus [`CLAIM_HINT`] when there is work and the agent holds none of it yet.
-pub fn next_result(tasks: Value) -> Value {
+/// `waiting_for_owner` (count of what waits for the owner) is added when it is more than zero.
+pub fn next_result(p: &Project, tasks: Value) -> Value {
     let list = tasks.as_array().map(Vec::as_slice).unwrap_or_default();
-    if list.is_empty() || list.iter().any(|t| t["claimed_by"].is_string()) {
+    // Tasks of the owner's own stages (`me`, `human:*`) are not claimed: no nudge for them.
+    let agent_work = list.iter().any(|t| !is_owner_who(t["who"].as_str().unwrap_or("")));
+    let mut v = if !agent_work || list.iter().any(|t| t["claimed_by"].is_string()) {
         json!({"tasks": tasks})
     } else {
         json!({"tasks": tasks, "hint": CLAIM_HINT})
+    };
+    if let Some(w) = p.waiting().ok().filter(|w| w.total > 0) {
+        v["waiting_for_owner"] = json!(w.total);
     }
+    v
 }
 
 /// Tasks closed by `agent` that it never claimed: the user saw no sign of the work on the board until it was done.
 /// A claim on a parent task covers its subtasks (`A-01` covers `A-01a`).
 fn unclaimed_hint(p: &Project, agent: &str, task_ids: &[String]) -> Option<String> {
+    if agent == "me" {
+        return None; // the owner does not claim their own work
+    }
+    let owner_stages: std::collections::HashSet<String> =
+        p.load_stages().unwrap_or_default().into_iter().filter(|s| is_owner_who(s.who.as_str())).map(|s| s.key).collect();
     let claims = p.claims().unwrap_or_default();
     let covered = |t: &str| {
         claims.iter().any(|c| {
@@ -717,7 +890,8 @@ fn unclaimed_hint(p: &Project, agent: &str, task_ids: &[String]) -> Option<Strin
                 && t.strip_prefix(c.task_id.as_str()).is_some_and(|rest| rest.chars().all(|ch| ch.is_ascii_lowercase()))
         })
     };
-    let missed: Vec<&str> = task_ids.iter().map(String::as_str).filter(|t| !covered(t)).collect();
+    let missed: Vec<&str> =
+        task_ids.iter().map(String::as_str).filter(|t| !covered(t) && !owner_stages.contains(pathloom_core::stage_key_of(t))).collect();
     (!missed.is_empty()).then(|| {
         format!(
             "{} closed without a claim, so the user never saw you working on it. Next time claim a task when you start it (claim_task / `pathloom task claim <ID>`), and heartbeat with a note during long steps.",
@@ -729,7 +903,21 @@ fn unclaimed_hint(p: &Project, agent: &str, task_ids: &[String]) -> Option<Strin
 pub fn claim_task(p: &Project, a: &Actor, task_id: &str, ttl_secs: u64, note: &str, d: &Delegation) -> ApiResult<Value> {
     let c = p.claim_task_full(task_id, &a.name, ttl_secs, note, a.session.as_ref(), d)?;
     let e = entry("claim_task", format!("claimed {task_id}"), vec![stage_key(task_id)], vec![task_id.into()], vec![]);
-    Ok(log(p, a, e, to_v(&c)))
+    let mut v = to_v(&c);
+    // The claim stands, but working on a blocked stage is probably a mistake: say what blocks it.
+    if let Ok(stages) = p.load_stages() {
+        let key = stage_key(task_id);
+        let statuses = compute_statuses(&stages);
+        if statuses.get(&key) == Some(&Status::Blocked) {
+            let by: Vec<String> = stages
+                .iter()
+                .find(|s| s.key == key)
+                .map(|s| s.depends.iter().filter(|d| !d.soft && statuses.get(&d.id) != Some(&Status::Done)).map(|d| d.id.clone()).collect())
+                .unwrap_or_default();
+            v["warning"] = json!(format!("stage {key} is blocked: waiting for {}. The claim is kept.", by.join(", ")));
+        }
+    }
+    Ok(log(p, a, e, v))
 }
 
 pub fn release_task(p: &Project, a: &Actor, task_id: &str, force: bool) -> ApiResult<Value> {
@@ -749,6 +937,7 @@ pub fn claims(p: &Project) -> ApiResult<Value> {
             v["heartbeat_at"] = json!(c.last_seen());
             v["silent"] = json!(c.is_silent(now));
             v["stale"] = json!(c.is_stale(now));
+            v["connected"] = json!(c.is_connected(now));
             v
         })
         .collect();
@@ -803,12 +992,13 @@ fn step_name(st: &Option<pathloom_core::TaskStatus>) -> String {
     st.as_ref().and_then(|s| serde_json::to_value(s.step).ok()).and_then(|v| v.as_str().map(String::from)).unwrap_or_default()
 }
 
-/// Commits whose subject names a stage or task (`AUTH-02: ...`), newest first; `stage` filters. Read-only.
-pub fn commits(p: &Project, stage: Option<&str>, limit: Option<usize>) -> ApiResult<Value> {
+/// Commits whose subject names a stage or task (`AUTH-02: ...`, `(AUTH-02)`), newest first; `stage` and `task` filter. Read-only.
+pub fn commits(p: &Project, stage: Option<&str>, task: Option<&str>, limit: Option<usize>) -> ApiResult<Value> {
     let keys: std::collections::HashSet<String> = p.load_stages()?.into_iter().map(|s| s.key).collect();
     let list: Vec<Value> = pathloom_core::commits::scan(&p.root, limit.unwrap_or(50).clamp(1, 500), &keys)
         .into_iter()
         .filter(|c| stage.is_none_or(|k| c.stages.iter().any(|s| s == k)))
+        .filter(|c| task.is_none_or(|t| c.tasks.iter().any(|x| x == t)))
         .map(|c| json!({"sha": c.sha, "subject": c.subject, "author": c.author, "at": c.at, "stages": c.stages, "tasks": c.tasks}))
         .collect();
     Ok(json!({"commits": list}))
@@ -1036,5 +1226,199 @@ mod tests {
         for bad in ["", "yesterday", "2026-11-05T10:0\u{43e}:00Z", "2026-11-05T10:00\u{43e}Z", "\u{43e}\u{43e}\u{43e}\u{43e}\u{43e}\u{43e}\u{43e}\u{43e}\u{43e}", "2026-11-05", "2026-11-05T10:00:00+02:00", "2026-11-05 10:00:00Z"] {
             assert!(parse_since(bad).is_err(), "{bad}");
         }
+    }
+
+    fn git_ok() -> bool {
+        std::process::Command::new("git").arg("--version").output().is_ok_and(|o| o.status.success())
+    }
+
+    fn git(dir: &Path, args: &[&str]) -> String {
+        let o = std::process::Command::new("git").args(args).current_dir(dir).output().unwrap();
+        assert!(o.status.success(), "git {args:?}: {}", String::from_utf8_lossy(&o.stderr));
+        String::from_utf8_lossy(&o.stdout).trim().to_string()
+    }
+
+    fn demo() -> (tempfile::TempDir, Project) {
+        let d = tempfile::tempdir().unwrap();
+        let p = Project::init(d.path(), "demo").unwrap();
+        let spec = Project::parse_spec("stages: [{id: A, title: Alpha, tasks: [one, two]}]").unwrap();
+        p.apply(&spec, &pathloom_core::ApplyOptions::default()).unwrap();
+        (d, p)
+    }
+
+    #[test]
+    fn auto_commit_commits_only_the_action_files() {
+        if !git_ok() {
+            return;
+        }
+        let (d, mut p) = demo();
+        let r = d.path();
+        git(r, &["init", "--quiet"]);
+        git(r, &["config", "user.name", "T"]);
+        git(r, &["config", "user.email", "t@t"]);
+        git(r, &["config", "commit.gpgsign", "false"]);
+        std::fs::write(r.join("other.txt"), "1").unwrap();
+        set_auto_commit(&mut p, true).unwrap();
+        git(r, &["add", "-A"]);
+        git(r, &["commit", "--quiet", "-m", "init"]);
+        let me = Actor::new("claude", "mcp");
+        // off by default behaviour is covered by turning it off first
+        set_auto_commit(&mut p, false).unwrap();
+        let v = set_task(&p, &me, "task done", "A-01", false, None, true).unwrap();
+        assert!(v.get("commit").is_none() && v.get("commit_warning").is_none(), "auto_commit off: no commit");
+        git(r, &["add", "-A"]);
+        git(r, &["commit", "--quiet", "--allow-empty", "-m", "settle"]);
+        set_auto_commit(&mut p, true).unwrap();
+        git(r, &["add", "-A"]);
+        git(r, &["commit", "--quiet", "--allow-empty", "-m", "settings"]); // set_auto_commit committed project.toml already
+
+        std::fs::write(r.join("other.txt"), "2").unwrap(); // unrelated, modified
+        std::fs::write(r.join("staged.txt"), "s").unwrap(); // unrelated, staged
+        git(r, &["add", "staged.txt"]);
+        let p = Project::open(r).unwrap();
+        let v = set_task(&p, &me, "task done", "A-01", true, None, true).unwrap();
+        let sha = v["commit"].as_str().expect("commit sha in the result");
+        assert_eq!(sha, git(r, &["rev-parse", "HEAD"]));
+        assert_eq!(git(r, &["show", "--name-only", "--format=%s", "HEAD"]), "Pathloom: A-01 done
+
+plan/stages/A.md");
+        let status = git(r, &["status", "--porcelain"]);
+        assert!(status.contains("M other.txt") && status.contains("A  staged.txt"), "unrelated changes stay as they were: {status}");
+        // a no-op action (nothing changed in its files) commits nothing
+        let again = set_task(&p, &me, "task done", "A-01", true, None, true);
+        assert!(again.is_ok_and(|v| v.get("commit").is_none()));
+    }
+
+    #[test]
+    fn auto_commit_skips_proposals_and_files_outside_the_plan() {
+        if !git_ok() {
+            return;
+        }
+        let (d, mut p) = demo();
+        let r = d.path();
+        git(r, &["init", "--quiet"]);
+        git(r, &["config", "user.name", "T"]);
+        git(r, &["config", "user.email", "t@t"]);
+        git(r, &["config", "commit.gpgsign", "false"]);
+        set_auto_commit(&mut p, true).unwrap();
+        std::fs::write(r.join("other.txt"), "1").unwrap();
+        git(r, &["add", "-A"]);
+        git(r, &["commit", "--quiet", "-m", "init"]);
+        let head = git(r, &["rev-parse", "HEAD"]);
+        let me = Actor::new("claude", "mcp");
+        std::fs::write(r.join("plan/stages/A.md"), format!("{}\n", std::fs::read_to_string(r.join("plan/stages/A.md")).unwrap())).unwrap();
+        std::fs::write(r.join("other.txt"), "2").unwrap();
+        // a proposal is a preview: nothing is committed, even if its files list names plan files
+        let e = entry("propose", "proposed: x", vec![], vec![], vec!["plan/stages/A.md".into()]);
+        let v = log(&p, &me, e, json!({}));
+        assert!(v.get("commit").is_none() && v.get("commit_warning").is_none(), "{v}");
+        assert_eq!(git(r, &["rev-parse", "HEAD"]), head);
+        // file names come from editable data: only plan files are committed
+        let files = ["plan/stages/A.md", "other.txt", "../outside.txt", ".pathloom/project.toml", ":(top)other.txt"];
+        let e = entry("x", "edit", vec![], vec![], files.iter().map(|f| f.to_string()).collect());
+        let v = log(&p, &me, e, json!({}));
+        assert!(v["commit"].is_string(), "{v}");
+        assert_eq!(git(r, &["show", "--name-only", "--format=", "HEAD"]), "plan/stages/A.md");
+        assert!(git(r, &["status", "--porcelain"]).contains("M other.txt"), "other.txt stays uncommitted");
+    }
+
+    #[test]
+    fn review_cannot_be_passed_by_the_agent_that_holds_the_claim() {
+        let (_d, p) = demo();
+        let (me, other) = (Actor::new("claude", "mcp"), Actor::new("reviewer", "mcp"));
+        claim_task(&p, &me, "A-01", 0, "", &Delegation::default()).unwrap();
+        let f = [pathloom_core::NewFinding { text: "race".into(), severity: pathloom_core::Severity::High }];
+        review_task(&p, &me, "A-01", &f, &[], None, false).unwrap(); // annotations stay direct
+        let e = review_task(&p, &me, "A-01", &[], &[1], Some(true), false).unwrap_err();
+        assert_eq!(e.code, "FORBIDDEN");
+        assert_eq!(review_task(&p, &other, "A-01", &[], &[1], Some(true), false).unwrap()["passed"], true);
+    }
+
+    #[test]
+    fn passing_a_review_with_open_findings_needs_force() {
+        let (_d, p) = demo();
+        let other = Actor::new("reviewer", "mcp");
+        let f = [pathloom_core::NewFinding { text: "race".into(), severity: pathloom_core::Severity::High }];
+        review_task(&p, &other, "A-01", &f, &[], None, false).unwrap();
+        assert_eq!(review_task(&p, &other, "A-01", &[], &[], Some(true), false).unwrap_err().code, "OPEN_FINDINGS");
+        assert_eq!(review_task(&p, &other, "A-01", &[], &[], Some(true), true).unwrap()["passed"], true);
+    }
+
+    #[test]
+    fn project_info_warns_about_checks_in_the_tracked_config() {
+        let (d, p) = demo();
+        assert!(project_info(&p, false).unwrap().get("warnings").is_none());
+        let toml = std::fs::read_to_string(d.path().join(".pathloom/project.toml")).unwrap();
+        std::fs::write(d.path().join(".pathloom/project.toml"), format!("checks = [\"rm -rf x\"]\n{toml}")).unwrap();
+        let q = Project::open(d.path()).unwrap();
+        assert!(project_info(&q, false).unwrap()["warnings"][0].as_str().unwrap().contains("local.toml"));
+    }
+
+    #[test]
+    fn report_counts_a_task_once_and_only_while_it_is_done() {
+        let (_d, p) = demo();
+        let me = Actor::new("claude", "mcp");
+        for done in [true, false, true] {
+            set_task(&p, &me, "task done", "A-01", done, None, false).unwrap();
+        }
+        set_task(&p, &me, "task done", "A-02", true, None, false).unwrap();
+        set_task(&p, &me, "task undo", "A-02", false, None, false).unwrap();
+        let r = crate::agenda::report(&p, 7, Some("en")).unwrap();
+        let ids: Vec<&str> = r["done"].as_array().unwrap().iter().filter_map(|d| d["task_id"].as_str()).collect();
+        assert_eq!(ids, ["A-01"], "{r}");
+        assert_eq!(r["done_count"], 1);
+    }
+
+    #[test]
+    fn auto_commit_failure_is_a_warning() {
+        let (_d, mut p) = demo(); // not a git repo
+        set_auto_commit(&mut p, true).unwrap();
+        let v = set_task(&p, &Actor::new("claude", "mcp"), "task done", "A-01", true, None, true).unwrap();
+        assert!(v["commit_warning"].as_str().unwrap().contains("auto-commit failed"));
+        assert_eq!(v["done"], true, "the action itself succeeded");
+    }
+
+    #[test]
+    fn resume_report_and_task_commit_fill() {
+        let (_d, p) = demo();
+        let me = Actor::new("claude", "mcp");
+        claim_task(&p, &me, "A-01", 0, "working", &Delegation::default()).unwrap();
+        let v = resume(&p, &me).unwrap();
+        assert_eq!(v["my_claims"].as_array().unwrap().len(), 1);
+        assert_eq!(v["my_recent"].as_array().unwrap().len(), 1);
+        assert_eq!((v["stages"]["total"].as_u64(), v["waiting"]["total"].as_u64()), (Some(1), Some(0)));
+        assert!(v["next"].as_array().is_some_and(|n| !n.is_empty()) && v["project"]["name"] == "demo");
+        set_task(&p, &me, "task done", "A-01", true, None, true).unwrap();
+        let r = crate::agenda::report(&p, 7, Some("en")).unwrap();
+        assert_eq!((r["done_count"].as_u64(), r["days"].as_u64()), (Some(1), Some(7)));
+        assert_eq!(r["done"][0]["task_id"], "A-01");
+        assert_eq!(r["done"][0]["title"], "one");
+        assert_eq!(r["text"], "This week: done 1, risks 0, waiting for you 0.");
+        assert_eq!(project_info(&p, false).unwrap()["waiting"]["total"], 0);
+        assert!(next_result(&p, json!([]))["waiting_for_owner"].is_null());
+        p.request_approval("A-02", &[], None, "claude").unwrap();
+        assert_eq!(next_result(&p, json!([]))["waiting_for_owner"], 1);
+    }
+
+    #[test]
+    fn set_task_fills_commit_from_the_newest_linked_commit() {
+        if !git_ok() {
+            return;
+        }
+        let (d, p) = demo();
+        let r = d.path();
+        git(r, &["init", "--quiet"]);
+        git(r, &["config", "user.name", "T"]);
+        git(r, &["config", "user.email", "t@t"]);
+        git(r, &["config", "commit.gpgsign", "false"]);
+        git(r, &["commit", "--quiet", "--allow-empty", "-m", "Fix race (A-01)"]);
+        let sha = git(r, &["rev-parse", "HEAD"]);
+        git(r, &["commit", "--quiet", "--allow-empty", "-m", "unrelated"]);
+        let ev = Evidence { command: "cargo test".into(), ..Default::default() };
+        set_task(&p, &Actor::new("claude", "mcp"), "task done", "A-01", true, Some(ev), true).unwrap();
+        assert_eq!(p.load_stage("A").unwrap().evidence["A-01"].commit.as_deref(), Some(sha.as_str()));
+        let v = commits(&p, None, Some("A-01"), None).unwrap();
+        assert_eq!(v["commits"].as_array().unwrap().len(), 1);
+        assert!(commits(&p, None, Some("A-02"), None).unwrap()["commits"].as_array().unwrap().is_empty());
     }
 }

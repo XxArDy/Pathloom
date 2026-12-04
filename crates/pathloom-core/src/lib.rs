@@ -32,6 +32,9 @@ mod project;
 mod proposals;
 mod rename;
 mod protocol;
+mod report;
+mod review;
+mod shots;
 mod session;
 mod stagefile;
 pub mod url;
@@ -43,14 +46,14 @@ pub mod writes;
 
 pub use agents::{AgentProfile, is_valid_agent_id};
 pub use apply::{
-    ApplyOptions, ApplyReport, ApplySpec, CardPlacement, CommentSpec, DepSpec, FrameSpec, LinkSpec, Place, StageSpec,
+    ApplyOptions, ApplyReport, ApplySpec, CardPlacement, CommentSpec, DepSpec, FrameSpec, explain_spec_error, LinkSpec, Place, StageSpec,
     UnlinkSpec,
 };
 pub use board::BOARD_FORMAT;
-pub use check::run_check;
+pub use check::{run_check, run_check_logged};
 pub use taskstatus::{TaskStatus, TaskStep};
 pub use templates::{TemplateInfo, list_templates, load_template, user_templates_dir};
-pub use claims::{Claim, ClaimView, Delegation, STALE_AFTER_SECS, DEFAULT_CLAIM_TTL_SECS, MAX_CLAIM_TTL_SECS, SILENT_AFTER_SECS};
+pub use claims::{CONNECTED_WITHIN_SECS, Claim, ClaimView, Delegation, STALE_AFTER_SECS, DEFAULT_CLAIM_TTL_SECS, MAX_CLAIM_TTL_SECS, SILENT_AFTER_SECS};
 pub use log::{LogEntry, Quota, Usage, UsageSummary};
 pub use fsutil::{now_rfc3339, now_secs, write_file_atomic};
 pub use hash::hash_bytes;
@@ -60,7 +63,7 @@ pub use protocol::{PROTOCOL, capabilities};
 pub use session::{MAX_STAGE_SESSIONS, SessionRef, SessionState};
 pub use validate::Issue;
 pub use error::{Error, Result};
-pub use evidence::Evidence;
+pub use evidence::{Evidence, Rerun, RerunResult};
 pub use history::{HistoryEntry, HistoryFile};
 pub use import::ImportReport;
 pub use keygen::generate_key;
@@ -72,7 +75,10 @@ pub use agenda::{Agenda, AgendaItem, Digest, SilentClaim, Stuck, add_days, date_
 pub use export::html_escape;
 pub use quickadd::{Draft, parse as parse_quick_add};
 pub use schedule::{Schedule, ScheduleItem};
-pub use approvals::{ApprovalView, DecisionView, InboxItem};
+pub use approvals::{ApprovalView, DecisionView, InboxItem, Waiting};
+pub use report::{DoneRow, Report, resolve_lang, system_lang};
+pub use review::{Finding, MAX_FINDINGS, NewFinding, Review, Severity};
+pub use shots::{MAX_SHOT_BYTES, MAX_SHOTS, Shot};
 pub use project::Project;
 pub use stagefile::{is_valid_key, stage_key_of};
-pub use status::{compute_statuses, stage_views};
+pub use status::{compute_statuses, plan_sorted, stage_views};

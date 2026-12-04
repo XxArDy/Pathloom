@@ -4,17 +4,19 @@ import { ask, open as openFile } from '@tauri-apps/plugin-dialog';
 import {
   IconX, IconCheck, IconPlus, IconCalendar, IconFlag, IconUser, IconGitBranch, IconTrash,
   IconFileText, IconListDetails, IconDiamond, IconCornerDownRight, IconExternalLink, IconShieldCheck, IconAlertTriangle,
-  IconArrowLeft, IconPaperclip, IconLink, IconChevronRight,
+  IconArrowLeft, IconPaperclip, IconLink, IconChevronRight, IconRepeat, IconCircleCheck, IconCircleDashed, IconInfoCircle,
+  IconTerminal2,
 } from '@tabler/icons-react';
-import type { StageView, Task } from '@pathloom/canvas';
-import { api, errorText, type StageMeta } from '../api';
+import type { StageView, Task, TaskInfo } from '@pathloom/canvas';
+import { api, errorText, fileUrl, isImageFile, type StageMeta } from '../api';
 import i18n from '../i18n';
 import { editorRef, useApp } from '../store';
 import { StatusIcon, focusStage } from './Sidebar';
-import { agentText, ago, claimOf, knownWhos, whoColor, whoText, type LogEntry } from '../agents';
+import { actionText, agentText, ago, claimOf, knownWhos, whoColor, whoText, type LogEntry } from '../agents';
+import { DateField } from './DateField';
 import type { Evidence } from '@pathloom/canvas';
 import { findTheme } from '../theme';
-import { ApprovalBox, DecisionBox, taskKind } from './ApprovalCard';
+import { ApprovalBox, DecisionBox, Lightbox, taskKind } from './ApprovalCard';
 import { CopyLink, SessionRow } from './SessionRow';
 import { StageCommits, StageCost, TaskLive, evidenceStale, useHead } from './LiveBits';
 
@@ -24,16 +26,71 @@ async function openSession(url: string): Promise<void> {
   if (ok) await api.openUrl(url).catch((e) => useApp.getState().set({ error: errorText(e) }));
 }
 
-/** Tooltip: "cargo test → 0 · 94 passed · 12 s · claude, 5 min ago". */
-function evidenceText(e: Evidence, t: (k: string, o?: Record<string, unknown>) => string, name: (id: string) => string = (x) => x, head: string | null = null): string {
-  const parts = [`${e.command} → ${e.exit_code}`];
-  if (e.summary) parts.push(e.summary);
-  if (e.duration_ms != null) parts.push(e.duration_ms < 1000 ? `${e.duration_ms} ms` : `${Math.round(e.duration_ms / 100) / 10} s`);
-  if (e.by || e.at) parts.push([e.by ? name(e.by) : '', e.at ? ago(e.at, t as never) : ''].filter(Boolean).join(', '));
+type T = (k: string, o?: Record<string, unknown>) => string;
+
+/** Who stands behind a proof: Pathloom ran the command, an agent reported it, a link or screenshot, or the owner's own run. */
+type EvKind = 'pathloom' | 'reported' | 'proof' | 'verified';
+function evidenceKind(e: Evidence): EvKind {
+  if (e.run_by_pathloom) return 'pathloom';
+  if (!e.command) return 'proof';
+  return e.by && e.by !== 'me' ? 'reported' : 'verified';
+}
+const EV_LABEL: Record<EvKind, string> = { pathloom: 'evidence.byPathloom', reported: 'evidence.byAgent', proof: 'evidence.proof', verified: 'evidence.verified' };
+const EV_HINT: Partial<Record<EvKind, string>> = { pathloom: 'evidence.byPathloomHint', reported: 'evidence.byAgentHint' };
+
+type Rerun = NonNullable<Evidence['reruns']>[number];
+/** "passed on attempt 2" / "failed after 3 attempts". */
+const rerunResult = (r: Rerun, t: T) => r.result === 'pass'
+  ? (r.attempts && r.attempts > 1 ? t('evidence.passedOn', { n: r.attempts }) : t('evidence.pass'))
+  : (r.attempts ? t('evidence.failedAfter', { count: r.attempts }) : t('evidence.fail'));
+const rerunText = (e: Evidence, t: T) => (e.reruns ?? []).map((r) => `${r.test} · ${rerunResult(r, t)}`).join('\n');
+
+/** Pieces of a proof: label ("Checked by Pathloom"), what ran ("cargo test", exit code only when not 0), and the rest. */
+function evidenceParts(e: Evidence, t: T, name: (id: string) => string = (x) => x, head: string | null = null) {
+  const kind = evidenceKind(e);
+  const meta: string[] = [];
+  if (e.summary) meta.push(e.summary);
+  if (e.duration_ms != null) meta.push(e.duration_ms < 1000 ? `${e.duration_ms} ms` : `${Math.round(e.duration_ms / 100) / 10} s`);
+  if (e.by || e.at) meta.push([e.by ? name(e.by) : '', e.at ? ago(e.at, t as never) : ''].filter(Boolean).join(', '));
   const ref = [e.branch, e.commit?.slice(0, 7)].filter(Boolean).join('@');
-  if (ref) parts.push(t('evidence.checkedOn', { ref }));
-  const label = evidenceStale(e.commit, head) ? t('evidence.verifiedOn', { sha: (e.commit ?? '').slice(0, 7) }) : t('evidence.verified');
-  return `${label}: ${parts.join(' · ')}${e.log ? `\n${e.log}` : ''}`;
+  if (ref) meta.push(t('evidence.checkedOn', { ref }));
+  const stale = kind !== 'proof' && evidenceStale(e.commit, head);
+  const label = t(EV_LABEL[kind]) + (stale ? ` ${t('evidence.onSha', { sha: (e.commit ?? '').slice(0, 7) })}` : '');
+  const what = e.command ? (e.exit_code ? `${e.command} · ${t('approval.exit', { code: e.exit_code })}` : e.command) : '';
+  return { kind, label, what, meta };
+}
+
+/** Tooltip: "Checked by Pathloom: cargo test · 94 passed · 12 s · Claude, 5 min ago". */
+function evidenceText(e: Evidence, t: T, name: (id: string) => string = (x) => x, head: string | null = null): string {
+  const { label, what, meta } = evidenceParts(e, t, name, head);
+  const reruns = e.reruns?.length ? `\n${t('evidence.rerun', { count: e.reruns.length })}:\n${rerunText(e, t)}` : '';
+  return `${label}: ${[what, ...meta].filter(Boolean).join(' · ')}${e.link ? `\n${t('evidence.proof')}: ${e.link}` : ''}${reruns}${e.log ? `\n${e.log}` : ''}`;
+}
+
+/** "Run this command?" with the exact command; confirming also adds it to the owner's allow-list. */
+function ConfirmCommand({ command, onRun, onCancel }: { command: string; onRun: () => void; onCancel: () => void }) {
+  const { t } = useTranslation();
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => { if (e.key === 'Escape') { e.stopPropagation(); onCancel(); } };
+    window.addEventListener('keydown', onKey, true);
+    return () => window.removeEventListener('keydown', onKey, true);
+  }, [onCancel]);
+  return (
+    <div className="modal-back" onMouseDown={(e) => { if (e.target === e.currentTarget) onCancel(); }}>
+      <div className="modal confirm" role="alertdialog" aria-modal="true" aria-labelledby="cc-title" aria-describedby="cc-body">
+        <div className="modal-head"><IconTerminal2 size={18} className="warn" /><h2 id="cc-title">{t('checks.confirmTitle')}</h2></div>
+        <div className="modal-body" id="cc-body">
+          <p>{t('checks.confirmText')}</p>
+          <pre className="code cmd">{command}</pre>
+          <p className="hint">{t('checks.confirmHint')}</p>
+          <div className="prop-actions end">
+            <button className="btn" autoFocus onClick={onCancel}>{t('proposals.cancel')}</button>
+            <button className="btn pri" onClick={onRun}>{t('checks.runAllow')}</button>
+          </div>
+        </div>
+      </div>
+    </div>
+  );
 }
 
 /** Gate result and "Run check" (the app runs the stage's `check` command in the project folder). */
@@ -41,18 +98,25 @@ function GateBox({ stage }: { stage: StageView }) {
   const { t } = useTranslation();
   const { setStages, set, agents } = useApp();
   const [running, setRunning] = useState(false);
+  const [confirm, setConfirm] = useState<string | null>(null);
   const ev = stage.evidence?.[stage.key];
-  const run = async () => {
-    if (!stage.check) return;
-    const ok = await ask(t('gate.confirm', { cmd: stage.check }), { title: t('gate.run'), kind: 'warning' });
-    if (!ok) return;
+  // Allowed commands run at once; any other one comes back as NOT_ALLOWED:<command> and needs the owner's yes.
+  // `command` = the exact text the owner saw; the backend refuses with CHANGED:<new> if the file changed since.
+  const run = async (command?: string) => {
+    setConfirm(null);
     setRunning(true);
-    try { setStages(await api.gateRun(stage.key)); } catch (e) { set({ error: errorText(e) }); } finally { setRunning(false); }
+    try { setStages(await api.gateRun(stage.key, command != null, command)); } catch (e) {
+      const msg = errorText(e);
+      const asked = msg.match(/^(NOT_ALLOWED|CHANGED):/);
+      if (asked) setConfirm(msg.slice(asked[0].length).trim());
+      else set({ error: msg });
+    } finally { setRunning(false); }
   };
   return (
     <div className={`gate ${ev ? 'ok' : ''}`}>
       <span className="grow">{ev ? evidenceText(ev, t, (x) => agentText(x, agents)) : stage.check ? t('gate.notRun') : t('gate.noCheck')}</span>
       {stage.check && <button className="btn" disabled={running} onClick={() => void run()}>{running ? t('gate.running') : t('gate.run')}</button>}
+      {confirm != null && <ConfirmCommand command={confirm} onRun={() => void run(confirm)} onCancel={() => setConfirm(null)} />}
     </div>
   );
 }
@@ -96,6 +160,9 @@ function TaskRow({ task, sub, stage }: { task: Task; sub?: boolean; stage: Stage
   const [adding, setAdding] = useState(false);
   const done = isDone(task);
   const ev = stage.evidence?.[task.id];
+  const review = stage.taskInfo?.[task.id]?.review;
+  const fixed = review ? review.findings.filter((f) => f.fixed).length : 0;
+  const evKind = ev ? evidenceKind(ev) : null;
   return (
     <>
       <li className={`trow ${done ? 'done' : ''} ${sub ? 'sub' : ''}`}>
@@ -106,15 +173,24 @@ function TaskRow({ task, sub, stage }: { task: Task; sub?: boolean; stage: Stage
           {(stage.taskInfo?.[task.id]?.files?.length ?? 0) > 0 && <IconPaperclip size={11} className="muted tt-clip" />}
         </button>
         {stage.taskInfo?.[task.id]?.approval?.state === 'pending' && !done && <span className="review-badge">{t('approval.review')}</span>}
-        {done && ev && (
-          <span className="verified" title={evidenceText(ev, t, (x) => agentText(x, agents), head)} aria-label={t('evidence.verified')}><IconShieldCheck size={13} /></span>
+        {review && !review.passed && (
+          <span className="review-badge" title={t('review.badgeHint', { n: review.round, fixed, total: review.findings.length })}>
+            {t('review.badge', { n: review.round, count: review.findings.length - fixed })}
+          </span>
+        )}
+        {done && ev && evKind && (
+          <span className={`verified ${evKind === 'reported' || evKind === 'proof' ? 'reported' : ''} ${ev.reruns?.length ? 'rerun' : ''}`} role="img"
+            title={evidenceText(ev, t, (x) => agentText(x, agents), head)}
+            aria-label={ev.reruns?.length ? `${t(EV_LABEL[evKind])}, ${t('evidence.rerun', { count: ev.reruns.length })}` : t(EV_LABEL[evKind])}>
+            {evKind === 'reported' ? <IconInfoCircle size={13} /> : evKind === 'proof' ? <IconLink size={13} /> : <IconShieldCheck size={13} />}
+          </span>
         )}
         {claim && (
           <button className={`claim-chip ${claim.stale ? 'stale' : claim.silent ? 'silent' : ''}`} style={claimColor && !claim.silent && !claim.stale ? { color: claimColor, borderColor: claimColor } : undefined}
             title={(claim.silent ? t('agentsUi.silentHint', { agent: agentText(claim.agent, agents), ago: ago(claim.heartbeatAt ?? '', t) }) + '\n' : '')
               + (claim.note ? claim.note + '\n' : '') + t('agentsUi.release', { agent: agentText(claim.agent, agents) })}
             onClick={() => call(api.claimRelease(claim.taskId))}>
-            {(claim.silent || claim.stale) && <IconAlertTriangle size={10} />}{agentText(claim.agent, agents)} <IconX size={10} />
+            {(claim.silent || claim.stale) && <IconAlertTriangle size={11} />}{agentText(claim.agent, agents)} <IconX size={11} />
           </button>
         )}
         <span className="row-actions">
@@ -158,7 +234,7 @@ function FileTab({ stageKey, version }: { stageKey: string; version: string }) {
 
 export function Inspector({ stageKey }: { stageKey: string }) {
   const { t } = useTranslation();
-  const { stages, set, setStages, activity, agents, selectedTask, inspWidth } = useApp();
+  const { stages, set, setStages, activity, agents, selectedTask, inspWidth, simple } = useApp();
   const call = useStageCall();
   const [otherWho, setOtherWho] = useState(false);
   const [tab, setTab] = useState<'details' | 'file'>('details');
@@ -193,15 +269,17 @@ export function Inspector({ stageKey }: { stageKey: string }) {
       <div className="insp-resize" role="separator" aria-orientation="vertical" aria-label={t('inspector.resize')} title={t('inspector.resize')} onPointerDown={startResize} />
       <div className="i-top">
         <KeyEdit stageKey={stage.key} />
-        <div className="i-tabs" role="tablist">
-          <button role="tab" aria-selected={tab === 'details'} className={tab === 'details' ? 'on' : ''} onClick={() => setTab('details')}><IconListDetails size={14} />{t('inspector.details')}</button>
-          <button role="tab" aria-selected={tab === 'file'} className={tab === 'file' ? 'on' : ''} onClick={() => setTab('file')}><IconFileText size={14} />{t('inspector.file')}</button>
-        </div>
+        {!simple && (
+          <div className="i-tabs" role="tablist">
+            <button role="tab" aria-selected={tab === 'details'} className={tab === 'details' ? 'on' : ''} onClick={() => setTab('details')}><IconListDetails size={14} />{t('inspector.details')}</button>
+            <button role="tab" aria-selected={tab === 'file'} className={tab === 'file' ? 'on' : ''} onClick={() => setTab('file')}><IconFileText size={14} />{t('inspector.file')}</button>
+          </div>
+        )}
         <span className="push"><CopyLink id={selectedTask && findTask(stage, selectedTask) ? selectedTask : stage.key} /></span>
         <button className="icon-btn" aria-label={t('inspector.close')} onClick={closeInspector}><IconX size={16} /></button>
       </div>
       <div className="insp-scroll">
-        {tab === 'file' ? (
+        {tab === 'file' && !simple ? (
           <FileTab stageKey={stage.key} version={JSON.stringify(stage)} />
         ) : selectedTask && findTask(stage, selectedTask) ? (
           <TaskDetail stage={stage} taskId={selectedTask} />
@@ -218,7 +296,7 @@ export function Inspector({ stageKey }: { stageKey: string }) {
                   <option value="gate">{t('inspector.kinds.gate')}</option>
                 </select>
               </dd>
-              {stage.kind === 'gate' && (
+              {stage.kind === 'gate' && !simple && (
                 <>
                   <dt><IconShieldCheck size={14} />{t('gate.check')}</dt>
                   <dd>
@@ -257,27 +335,32 @@ export function Inspector({ stageKey }: { stageKey: string }) {
                 </select>
               </dd>
               <dt><IconCalendar size={14} />{t('inspector.due')}</dt>
-              <dd><input type="date" value={stage.due ?? ''} onChange={(e) => update({ due: e.target.value })} /></dd>
+              <dd><DateField value={stage.due} label={t('inspector.due')} onChange={(v) => update({ due: v })} /></dd>
               <dt>{t('inspector.estimate')}</dt>
-              <dd><input key={stage.estimate ?? 0} type="number" min={0} max={365} defaultValue={stage.estimate ?? ''} placeholder="1" onBlur={(e) => { const v = Math.max(0, Math.floor(Number(e.currentTarget.value) || 0)); if (v !== (stage.estimate ?? 0)) update({ estimate: v }); }} /></dd>
-              <dt><IconGitBranch size={14} />{t('inspector.branch')}</dt>
-              <dd>
-                <input
-                  key={stage.branch ?? ''}
-                  className="inline-edit mono"
-                  defaultValue={stage.branch ?? ''}
-                  placeholder="feat/…"
-                  onBlur={(e) => { const v = e.currentTarget.value.trim(); if (v !== (stage.branch ?? '')) update({ branch: v }); }}
-                  onKeyDown={(e) => { if (e.key === 'Enter') e.currentTarget.blur(); }}
-                />
-              </dd>
+              <dd><input key={stage.estimate ?? 0} type="number" aria-label={t('inspector.estimate')} min={0} max={365} defaultValue={stage.estimate ?? ''} placeholder="1" onBlur={(e) => { const v = Math.max(0, Math.floor(Number(e.currentTarget.value) || 0)); if (v !== (stage.estimate ?? 0)) update({ estimate: v }); }} /></dd>
+              {!simple && (
+                <>
+                  <dt><IconGitBranch size={14} />{t('inspector.branch')}</dt>
+                  <dd>
+                    <input
+                      key={stage.branch ?? ''}
+                      className="inline-edit mono"
+                      defaultValue={stage.branch ?? ''}
+                      placeholder="feat/…"
+                      aria-label={t('inspector.branch')}
+                      onBlur={(e) => { const v = e.currentTarget.value.trim(); if (v !== (stage.branch ?? '')) update({ branch: v }); }}
+                      onKeyDown={(e) => { if (e.key === 'Enter') e.currentTarget.blur(); }}
+                    />
+                  </dd>
+                </>
+              )}
               <dt>{t('inspector.dependsOn')}</dt>
               <dd>{stage.depends.length ? stage.depends.map((d) => <button key={d.id} className="dep" onClick={() => focusStage(d.id)}>{d.id}{d.soft ? ' ~' : ''}</button>) : '—'}</dd>
               <dt>{t('inspector.blocks')}</dt>
               <dd>{blocks.length ? blocks.map((b) => <button key={b.key} className="dep" onClick={() => focusStage(b.key)}>{b.key}</button>) : '—'}</dd>
             </dl>
             {stage.description.trim() && <p className="i-desc">{stage.description.trim()}</p>}
-            {stage.kind === 'gate' && <GateBox stage={stage} />}
+            {stage.kind === 'gate' && !simple && <GateBox stage={stage} />}
             {(stage.artifacts ?? []).length > 0 && (
               <>
                 <div className="i-h"><span>{t('artifacts.title')}</span></div>
@@ -295,7 +378,7 @@ export function Inspector({ stageKey }: { stageKey: string }) {
                 </ul>
               </>
             )}
-            {(stage.sessions ?? []).length > 0 && (
+            {!simple && (stage.sessions ?? []).length > 0 && (
               <>
                 <div className="i-h"><span>{t('sessions.title')}</span></div>
                 <ul className="sessions">
@@ -303,8 +386,8 @@ export function Inspector({ stageKey }: { stageKey: string }) {
                 </ul>
               </>
             )}
-            <StageCost stageKey={stage.key} />
-            <StageCommits stageKey={stage.key} />
+            {!simple && <StageCost stageKey={stage.key} />}
+            {!simple && <StageCommits stageKey={stage.key} />}
             {stage.kind !== 'milestone' && (
               <>
                 <div className="i-h"><span>{t('inspector.tasks')}</span><span>{stage.progress[0]} / {stage.progress[1]}</span></div>
@@ -397,10 +480,159 @@ function findTask(stage: StageView, id: string): { task: Task; parent: Task | nu
   return null;
 }
 
+const isUrl = (f: string) => /^https?:\/\//i.test(f);
+
+/** Image as a keyboard-reachable button that opens the Lightbox. */
+function Thumb({ path, alt, onOpen }: { path: string; alt: string; onOpen: (src: string) => void }) {
+  const { t } = useTranslation();
+  return (
+    <button className="shot-img" title={path} aria-label={`${t('approval.preview')}: ${alt}`} onClick={() => onOpen(fileUrl(path))}>
+      <img src={fileUrl(path)} alt={alt} loading="lazy" />
+    </button>
+  );
+}
+
+/** Proof of a done task: who stands behind it (Pathloom ran it / the agent reported it / a link), what ran, reruns, and
+ * the link or screenshot. Agent-reported proof is drawn neutral: only Pathloom's own run is shown as verified. */
+function EvidenceBlock({ ev, head }: { ev: Evidence; head: string | null }) {
+  const { t } = useTranslation();
+  const { agents, set, simple } = useApp();
+  const [big, setBig] = useState<string | null>(null);
+  const { kind, label, what, meta } = evidenceParts(ev, t, (x) => agentText(x, agents), head);
+  const reruns = ev.reruns ?? [];
+  const link = ev.link;
+  const hint = EV_HINT[kind];
+  const Icon = kind === 'reported' ? IconInfoCircle : kind === 'proof' ? IconLink : IconShieldCheck;
+  return (
+    <div className={`ev ${kind === 'reported' || kind === 'proof' ? 'reported' : ''}`}>
+      <div className="ev-head" title={hint ? t(hint) : undefined}>
+        <Icon size={14} />
+        <span>{label}</span>
+      </div>
+      {what && !simple && <code className="ev-cmd" title={what}>{what}</code>}
+      {simple ? ev.summary && <div className="ev-meta">{ev.summary}</div>
+        : meta.length > 0 && <div className="ev-meta" title={meta.join(' · ')}>{meta.join(' · ')}</div>}
+      {reruns.length > 0 && !simple && (
+        <details className="ev-rerun">
+          <summary title={rerunText(ev, t)}><IconRepeat size={12} />{t('evidence.rerun', { count: reruns.length })}</summary>
+          <ul>
+            {reruns.map((r, i) => (
+              <li key={`${r.test}-${i}`}>
+                <span className="mono">{r.test}</span>
+                <span className={r.result === 'pass' ? 'ok' : 'bad'}>{rerunResult(r, t)}</span>
+              </li>
+            ))}
+          </ul>
+        </details>
+      )}
+      {link && (
+        <div className="ev-link">
+          {isImageFile(link)
+            ? <Thumb path={link} alt={link} onOpen={setBig} />
+            : <button className="file-link mono" title={link}
+                onClick={() => void (isUrl(link) ? openSession(link) : api.artifactOpen(link).catch((e) => set({ error: errorText(e) })))}>{link}</button>}
+        </div>
+      )}
+      {big && <Lightbox src={big} onClose={() => setBig(null)} />}
+    </div>
+  );
+}
+
+type ReviewInfo = NonNullable<TaskInfo['review']>;
+
+/** "Review · round N": findings (open first) with severity; fixed ones are checked, struck and say who fixed them. */
+function ReviewBlock({ review }: { review: ReviewInfo }) {
+  const { t } = useTranslation();
+  const { agents } = useApp();
+  const fixed = review.findings.filter((f) => f.fixed).length;
+  const list = [...review.findings].sort((a, b) => Number(!!a.fixed) - Number(!!b.fixed));
+  return (
+    <section className="rv" aria-label={t('review.round', { n: review.round })}>
+      <div className="i-h">
+        <span>{t('review.round', { n: review.round })}</span>
+        {review.passed
+          ? <span className="rv-passed"><IconCircleCheck size={12} />{t('review.passed')}</span>
+          : <span>{t('review.progress', { fixed, count: review.findings.length })}</span>}
+      </div>
+      {review.findings.length === 0 && <p className="muted ev-meta">{t('review.noFindings')}</p>}
+      <ul className="rv-list">
+        {list.map((f) => (
+          <li key={f.id} className={f.fixed ? 'fixed' : ''}>
+            {f.fixed
+              ? <IconCircleCheck size={14} className="rv-mark ok" aria-label={t('review.fixed')} />
+              : <IconCircleDashed size={14} className="rv-mark" aria-label={t('review.open')} />}
+            <div className="rv-body">
+              <span className={`sev sev-${f.severity}`}>{t(`review.sev.${f.severity}`)}</span>
+              <span className="rv-text">{f.text}</span>
+              <div className="rv-meta">
+                {t('review.roundShort', { n: f.round })}
+                {f.fixed && f.fixed_by && ` · ${t('review.fixedBy', { who: agentText(f.fixed_by, agents) })}`}
+                {f.fixed && f.fixed_at && `, ${ago(f.fixed_at, t)}`}
+              </div>
+            </div>
+          </li>
+        ))}
+      </ul>
+    </section>
+  );
+}
+
+type Shot = NonNullable<TaskInfo['shots']>[number];
+
+/** Pairs a "before" with an "after" of the same theme so they sit side by side; the rest stay single. */
+function groupShots(shots: Shot[]): Shot[][] {
+  const used = new Set<number>();
+  const groups: Shot[][] = [];
+  shots.forEach((s, i) => {
+    if (used.has(i)) return;
+    used.add(i);
+    if (s.label) {
+      const want = s.label === 'before' ? 'after' : 'before';
+      const j = shots.findIndex((o, k) => !used.has(k) && o.label === want && (o.theme ?? '') === (s.theme ?? ''));
+      if (j >= 0) { used.add(j); groups.push(s.label === 'before' ? [s, shots[j]] : [shots[j], s]); return; }
+    }
+    groups.push([s]);
+  });
+  return groups;
+}
+
+/** Screenshots: thumbnails with before/after and theme chips and a caption; a click opens the Lightbox. */
+function ShotsBlock({ shots }: { shots: Shot[] }) {
+  const { t } = useTranslation();
+  const [big, setBig] = useState<string | null>(null);
+  const one = (s: Shot) => (
+    <figure key={s.path} className="shot">
+      <Thumb path={s.path} alt={s.caption ?? s.path} onOpen={setBig} />
+      {(s.label || s.theme) && (
+        <div className="shot-tags">
+          {s.label && <span className={`shot-tag ${s.label}`}>{t(`shots.${s.label}`)}</span>}
+          {s.theme && <span className="shot-tag">{t(`shots.${s.theme}`)}</span>}
+        </div>
+      )}
+      {s.caption && <figcaption title={s.caption}>{s.caption}</figcaption>}
+    </figure>
+  );
+  return (
+    <>
+      <div className="i-h"><span>{t('shots.title')}</span><span>{shots.length}</span></div>
+      <div className="shots">
+        {groupShots(shots).map((g) => (g.length === 2 ? (
+          <div key={g[0].path} className="shot-pair">
+            {one(g[0])}
+            <span className="shot-arrow" aria-hidden="true">→</span>
+            {one(g[1])}
+          </div>
+        ) : one(g[0])))}
+      </div>
+      {big && <Lightbox src={big} onClose={() => setBig(null)} />}
+    </>
+  );
+}
+
 /** One task: full title, state, who works on it, proof, subtasks, note, attached files and history. */
 function TaskDetail({ stage, taskId }: { stage: StageView; taskId: string }) {
   const { t } = useTranslation();
-  const { set, agents } = useApp();
+  const { set, agents, simple } = useApp();
   const call = useStageCall();
   const found = findTask(stage, taskId)!;
   const { task, parent } = found;
@@ -429,7 +661,12 @@ function TaskDetail({ stage, taskId }: { stage: StageView; taskId: string }) {
       <div className={`td-head ${done ? 'done' : ''}`}>
         <button className="chk" aria-label={task.id} aria-pressed={done} onClick={() => call(api.taskToggle(task.id))}><IconCheck size={11} /></button>
         <span className="tid">{task.id}</span>
-        <span className="muted">{done ? t('task.done') : t('task.open_')}</span>
+        {(() => {
+          const open = info.review && !info.review.passed ? info.review.findings.filter((f) => !f.fixed).length : 0;
+          return open > 0
+            ? <span className="pill p-findings">{t('review.hasFindings', { count: open })}</span>
+            : <span className={`pill ${done ? 'p-done' : 'p-blocked'}`}>{done ? t('task.done') : t('task.open_')}</span>;
+        })()}
       </div>
       <textarea
         key={task.title}
@@ -448,11 +685,13 @@ function TaskDetail({ stage, taskId }: { stage: StageView; taskId: string }) {
           <button className="icon-btn" title={t('agentsUi.release', { agent: agentText(claim.agent, agents) })} onClick={() => call(api.claimRelease(claim.taskId))}><IconX size={12} /></button>
         </p>
       )}
-      <TaskLive stage={stage} taskId={task.id} claim={claim} />
-      {done && ev && <div className="gate ok"><IconShieldCheck size={14} /><span className="grow">{evidenceText(ev, t, (x) => agentText(x, agents), head)}</span></div>}
-
+      {!simple && <TaskLive stage={stage} taskId={task.id} claim={claim} />}
+      {/* Owner's questions first, then the review, proof and pictures, then the task's own parts. */}
       {(taskKind(stage, task.id) === 'decision' || info.decision) && <DecisionBox stage={stage} taskId={task.id} />}
       {(taskKind(stage, task.id) === 'approval' || info.approval) && <ApprovalBox stage={stage} taskId={task.id} />}
+      {info.review && <ReviewBlock review={info.review} />}
+      {done && ev && <EvidenceBlock ev={ev} head={head} />}
+      {(info.shots?.length ?? 0) > 0 && <ShotsBlock shots={info.shots!} />}
 
       {!parent && (
         <>
@@ -497,7 +736,7 @@ function TaskDetail({ stage, taskId }: { stage: StageView; taskId: string }) {
       <ul className="td-history">
         {history.map((e, i) => (
           <li key={`${e.at}-${i}`}>
-            <b>{e.source === 'app' || e.author === 'me' ? t('who.me') : agentText(e.author, agents)}</b> {e.summary}
+            <b>{e.source === 'app' || e.author === 'me' ? t('who.me') : agentText(e.author, agents)}</b> {actionText(e, t)}
             <span className="muted"> · {ago(e.at, t)}</span>
           </li>
         ))}

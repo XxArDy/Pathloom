@@ -1,4 +1,5 @@
-//! Links git commits to stages/tasks via the subject prefix (`AUTH-02, 03: message`).
+//! Links git commits to stages/tasks via the subject prefix (`AUTH-02, 03: message`)
+//! or ids in parentheses anywhere in the subject (`Fix race (WIRE-04)`, `(WIRE-04, 05)`).
 
 use crate::gitsrc::run;
 use std::collections::HashSet;
@@ -20,14 +21,23 @@ fn push_unique(v: &mut Vec<String>, s: String) {
     }
 }
 
-/// Parses the text before the first `:`. Returns `(stages, tasks)`; both empty when the
-/// prefix is not fully valid (the commit is then not linked).
+/// Parses the text before the first `:` and every `( ... )` group of the subject. Returns `(stages, tasks)`.
+/// A prefix or group that is not fully valid is ignored (a commit with nothing valid is not linked).
 pub fn parse_prefix(subject: &str) -> (Vec<String>, Vec<String>) {
-    parse(subject).unwrap_or_default()
+    let (mut stages, mut tasks) = subject.split_once(':').and_then(|(p, _)| parse(p)).unwrap_or_default();
+    let mut rest = subject;
+    while let Some((_, after)) = rest.split_once('(') {
+        let Some((inner, tail)) = after.split_once(')') else { break };
+        if let Some((s, t)) = parse(inner) {
+            s.into_iter().for_each(|x| push_unique(&mut stages, x));
+            t.into_iter().for_each(|x| push_unique(&mut tasks, x));
+        }
+        rest = tail;
+    }
+    (stages, tasks)
 }
 
-fn parse(subject: &str) -> Option<(Vec<String>, Vec<String>)> {
-    let (prefix, _) = subject.split_once(':')?;
+fn parse(prefix: &str) -> Option<(Vec<String>, Vec<String>)> {
     let (mut stages, mut tasks) = (Vec::new(), Vec::new());
     let mut last: Option<(String, usize)> = None; // (stage key, number width)
     for part in prefix.split(',') {
@@ -89,6 +99,11 @@ pub fn scan(root: &Path, limit: usize, stage_keys: &HashSet<String>) -> Vec<Comm
         .collect()
 }
 
+/// Sha of the newest commit (of the last 200) that links to `task_id`, if any.
+pub fn latest_for_task(root: &Path, task_id: &str, stage_keys: &HashSet<String>) -> Option<String> {
+    scan(root, 200, stage_keys).into_iter().find(|c| c.tasks.iter().any(|t| t == task_id)).map(|c| c.sha)
+}
+
 /// `git rev-parse HEAD`, if any.
 pub fn head(root: &Path) -> Option<String> {
     let out = run(root, &["rev-parse", "HEAD"]).ok().filter(|o| o.status.success())?;
@@ -137,6 +152,19 @@ mod tests {
     }
 
     #[test]
+    fn parenthesized_ids_anywhere() {
+        assert_eq!(p("Fix race (WIRE-04)"), (v(&["WIRE"]), v(&["WIRE-04"])));
+        assert_eq!(p("Fix (WIRE-04, 05) and more"), (v(&["WIRE"]), v(&["WIRE-04", "WIRE-05"])));
+        assert_eq!(p("Polish (AUTH)"), (v(&["AUTH"]), v(&[])));
+        assert_eq!(p("AUTH-01: x (BILL-02)"), (v(&["AUTH", "BILL"]), v(&["AUTH-01", "BILL-02"])));
+        assert_eq!(p("x (A-1) y (A-1, 2)"), (v(&["A"]), v(&["A-1", "A-2"])));
+        for s in ["Fix (see the docs)", "Fix (WIRE-04, oops)", "Fix (wire-04)", "Fix ()", "Fix (WIRE-04", "Fix WIRE-04)"] {
+            assert_eq!(p(s), (v(&[]), v(&[])), "{s}");
+        }
+        assert_eq!(p("Fix (oops) (WIRE-04)"), (v(&["WIRE"]), v(&["WIRE-04"])), "a bad group does not hide a good one");
+    }
+
+    #[test]
     fn dedupes_and_key_edges() {
         assert_eq!(p("A-1, 1: x"), (v(&["A"]), v(&["A-1"])));
         assert_eq!(p("A1B2C3D4-7: x").0, v(&["A1B2C3D4"]));
@@ -157,15 +185,19 @@ mod tests {
         g(&["config", "user.name", "T"]);
         g(&["config", "user.email", "t@t"]);
         g(&["config", "commit.gpgsign", "false"]);
-        for m in ["AUTH-02, 03: login", "ZZZ-01: unknown", "fix: nothing", "AUTH: stage"] {
+        for m in ["AUTH-02, 03: login", "ZZZ-01: unknown", "fix: nothing", "AUTH: stage", "Fix race (AUTH-03)"] {
             g(&["commit", "--quiet", "--allow-empty", "-m", m]);
         }
         let keys: HashSet<String> = ["AUTH".to_string()].into();
         let c = scan(r, 10, &keys);
-        assert_eq!(c.len(), 2);
-        assert_eq!(c[0].stages, v(&["AUTH"]));
-        assert_eq!(c[1].tasks, v(&["AUTH-02", "AUTH-03"]));
-        assert_eq!(c[1].author, "T");
+        assert_eq!(c.len(), 3);
+        assert_eq!(c[0].tasks, v(&["AUTH-03"]));
+        assert_eq!(c[1].stages, v(&["AUTH"]));
+        assert_eq!(c[2].tasks, v(&["AUTH-02", "AUTH-03"]));
+        assert_eq!(c[2].author, "T");
+        assert_eq!(latest_for_task(r, "AUTH-03", &keys).unwrap(), c[0].sha, "newest commit that names the task");
+        assert_eq!(latest_for_task(r, "AUTH-02", &keys).unwrap(), c[2].sha);
+        assert!(latest_for_task(r, "AUTH-09", &keys).is_none());
         assert_eq!(head(r).unwrap(), c[0].sha);
         assert_eq!(scan(r, 1, &keys).len(), 1);
     }

@@ -63,17 +63,17 @@ export function ListView() {
       ) : (
         <table className="list">
           <thead>
-            <tr><th className="c-chk" /><th className="c-id">ID</th><th>{t('list.task')}</th><th className="c-stage">{t('list.stage')}</th><th className="c-who">{t('inspector.who')}</th><th className="c-claim">{t('agentsUi.claimed')}</th><th className="c-st">{t('list.state')}</th></tr>
+            <tr><th className="c-chk" /><th className="c-id">ID</th><th className="c-title">{t('list.task')}</th><th className="c-stage">{t('list.stage')}</th><th className="c-who">{t('inspector.who')}</th><th className="c-claim">{t('agentsUi.claimed')}</th><th className="c-st">{t('list.state')}</th></tr>
           </thead>
           <tbody>
             {rows.map(({ stage, task }) => {
               const done = isDone(task);
               return (
                 <tr key={task.id} className={done ? 'done' : ''}>
-                  <td><button className="chk" aria-label={task.id} aria-pressed={done} onClick={() => void toggle(task.id)}><IconCheck size={11} /></button></td>
+                  <td><button className="chk" aria-label={`${task.id}: ${task.title}`} aria-pressed={done} onClick={() => void toggle(task.id)}><IconCheck size={11} /></button></td>
                   <td className="tid">{task.id}</td>
-                  <td className="tt">{task.title}{task.sub.length > 0 && <span className="subc"> {task.sub.filter((s) => s.done).length}/{task.sub.length}</span>}</td>
-                  <td><button className="dep" onClick={() => goTo(stage.key)}>{stage.key}</button> <span className="st-title">{stage.title}</span></td>
+                  <td className="tt" title={task.title}>{task.title}{task.sub.length > 0 && <span className="subc"> {task.sub.filter((s) => s.done).length}/{task.sub.length}</span>}</td>
+                  <td><button className="dep" title={`${stage.key} · ${stage.title}`} aria-label={`${t('list.stage')} ${stage.key}: ${stage.title}`} onClick={() => goTo(stage.key)}>{stage.key}</button></td>
                   <td><span className={`who ${stage.who.split(':')[0]}`}>{whoText(stage.who, t, agents)}</span></td>
                   <td className="muted">{(() => { const c = claimOf(stage, task.id); return c ? claimChipText(agentText(c.agent, agents), c.note) : ''; })()}</td>
                   <td><span className={`pill p-${stage.status}`}><StatusIcon status={stage.status} />{t(`status.${stage.status}`)}</span></td>

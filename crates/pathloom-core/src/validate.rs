@@ -119,6 +119,7 @@ impl Project {
         let stages = self.load_stages()?;
         let path = |k: &str| self.stage_rel_path(k);
         let mut out = Vec::new();
+        out.extend(self.ignored_checks_warning().map(|w| issue("IGNORED_CHECKS", w, ".pathloom/project.toml")));
         let deps: std::collections::HashMap<&str, Vec<&str>> =
             stages.iter().map(|s| (s.key.as_str(), s.depends.iter().filter(|d| !d.soft).map(|d| d.id.as_str()).collect())).collect();
         // does `from` reach `to` through prerequisites, without using the direct link?

@@ -4,10 +4,11 @@ use crate::error::{Error, Result};
 use std::path::Path;
 use std::process::{Command, Output};
 
-/// Runs `git <args>` in `root` without a console window on Windows.
+/// Runs `git <args>` in `root` without a console window on Windows. Never asks on the terminal (a hook or a
+/// credential prompt must not block a tool call) and reads paths literally (no pathspec magic in file names).
 pub(crate) fn run(root: &Path, args: &[&str]) -> std::io::Result<Output> {
     let mut cmd = Command::new("git");
-    cmd.args(args).current_dir(root);
+    cmd.args(args).current_dir(root).env("GIT_TERMINAL_PROMPT", "0").env("GIT_LITERAL_PATHSPECS", "1").stdin(std::process::Stdio::null());
     #[cfg(windows)]
     {
         use std::os::windows::process::CommandExt;
@@ -82,6 +83,62 @@ pub fn commit_file(root: &Path, path: &str, message: &str) -> Result<()> {
     ok(root, &["commit", "--quiet", "-m", message, "--", path]).map(drop)
 }
 
+/// Stages and commits only `files` (project-relative): other staged or modified files stay as they are.
+/// Returns the new commit sha, or `Ok(None)` when none of the files changed ("nothing to commit").
+pub fn commit_paths(root: &Path, files: &[&str], message: &str) -> Result<Option<String>> {
+    // A file that is gone and was never tracked (a renamed stage that was never committed) has nothing to stage.
+    let tracked = String::from_utf8_lossy(&ok(root, &[&["ls-files", "-z", "--"], files].concat())?).into_owned();
+    let files: Vec<&str> = files.iter().copied().filter(|f| root.join(f).exists() || tracked.split('\0').any(|t| t == *f)).collect();
+    let files = files.as_slice();
+    if files.is_empty() {
+        return Ok(None);
+    }
+    let with_files = |head: &[&'static str]| -> Vec<String> {
+        head.iter().map(|s| s.to_string()).chain(["--".to_string()]).chain(files.iter().map(|f| f.to_string())).collect()
+    };
+    let run_with = |args: Vec<String>| {
+        let refs: Vec<&str> = args.iter().map(String::as_str).collect();
+        ok(root, &refs)
+    };
+    run_with(with_files(&["add"]))?;
+    if run_with(with_files(&["status", "--porcelain", "--untracked-files=no"]))?.is_empty() {
+        return Ok(None);
+    }
+    let mut args = vec!["commit".to_string(), "--quiet".into(), "--only".into(), "-m".into(), message.into()];
+    args.extend(["--".to_string()].into_iter().chain(files.iter().map(|f| f.to_string())));
+    run_with(args)?;
+    Ok(Some(text(root, &["rev-parse", "HEAD"])?))
+}
+
+/// Current branch of the checkout at `dir` (`None` when detached or not a repo).
+pub fn current_branch(dir: &Path) -> Option<String> {
+    text(dir, &["rev-parse", "--abbrev-ref", "HEAD"]).ok().filter(|b| !b.is_empty() && b != "HEAD")
+}
+
+/// When `dir` is inside a linked git worktree: `(top of that worktree, the main checkout)`. The worktree must be
+/// listed by `git worktree list` of the main checkout, so a crafted `.git` file that points at another repo is
+/// not followed. `None` for a normal checkout or anything that does not check out.
+pub fn linked_worktree(dir: &Path) -> Option<(std::path::PathBuf, std::path::PathBuf)> {
+    use std::path::PathBuf;
+    let out = text(dir, &["rev-parse", "--path-format=absolute", "--git-dir", "--git-common-dir", "--show-toplevel"]).ok()?;
+    let mut lines = out.lines().map(PathBuf::from);
+    let (git_dir, common, top) = (lines.next()?, lines.next()?, lines.next()?);
+    let canon = |p: &Path| std::fs::canonicalize(p).ok();
+    if canon(&git_dir)? == canon(&common)? || common.file_name()? != ".git" {
+        return None;
+    }
+    let main = common.parent()?.to_path_buf();
+    let listed = text(&main, &["worktree", "list", "--porcelain"]).ok()?;
+    let top = canon(&top)?;
+    let found = listed.lines().filter_map(|l| l.strip_prefix("worktree ")).any(|w| canon(Path::new(w)).is_some_and(|w| w == top));
+    found.then_some((top, main))
+}
+
+/// The main checkout when `dir` is inside a linked git worktree (see [`linked_worktree`]).
+pub fn main_checkout(dir: &Path) -> Option<std::path::PathBuf> {
+    linked_worktree(dir).map(|(_, main)| main)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -131,6 +188,73 @@ mod tests {
         assert!(tmp.path().join(".pathloom/project.toml").is_file());
         assert_eq!(ref_sha(r, "HEAD").unwrap().len(), 40);
         assert!(ref_sha(r, "nope").is_err());
+    }
+
+    #[test]
+    fn commit_paths_commits_only_the_given_files() {
+        if !git_ok() {
+            return;
+        }
+        let d = repo();
+        let r = d.path();
+        write(r, "a.txt", b"1");
+        write(r, "other.txt", b"1");
+        g(r, &["add", "-A"]);
+        g(r, &["commit", "--quiet", "-m", "init"]);
+        assert_eq!(commit_paths(r, &["a.txt"], "none").unwrap(), None, "nothing changed");
+        write(r, "a.txt", b"2");
+        write(r, "other.txt", b"2");
+        write(r, "new.txt", b"n");
+        let sha = commit_paths(r, &["a.txt", "new.txt"], "Pathloom: test").unwrap().unwrap();
+        assert_eq!(sha, ref_sha(r, "HEAD").unwrap());
+        let changed = text(r, &["show", "--name-only", "--format=", "HEAD"]).unwrap();
+        assert_eq!(changed.lines().collect::<Vec<_>>(), ["a.txt", "new.txt"]);
+        assert!(text(r, &["status", "--porcelain"]).unwrap().contains("other.txt"), "unrelated file stays uncommitted");
+        assert!(current_branch(r).is_some());
+    }
+
+    #[test]
+    fn commit_paths_handles_deleted_and_never_tracked_files_and_literal_names() {
+        if !git_ok() {
+            return;
+        }
+        let d = repo();
+        let r = d.path();
+        write(r, "old.txt", b"1");
+        write(r, "[ab].md", b"star");
+        write(r, "a.md", b"a");
+        g(r, &["add", "-A"]);
+        g(r, &["commit", "--quiet", "-m", "init"]);
+        // a tracked file that was deleted (a renamed stage), one that was never tracked and is gone, a new file
+        std::fs::remove_file(r.join("old.txt")).unwrap();
+        write(r, "new.txt", b"n");
+        write(r, "[ab].md", b"star2");
+        write(r, "a.md", b"a2");
+        commit_paths(r, &["old.txt", "never-existed.txt", "new.txt", "[ab].md"], "Pathloom: rename").unwrap().unwrap();
+        let changed = text(r, &["show", "--name-only", "--format=", "HEAD"]).unwrap();
+        assert_eq!(changed.lines().collect::<Vec<_>>(), ["[ab].md", "new.txt", "old.txt"], "the glob is a file name, not a pattern");
+        assert!(text(r, &["status", "--porcelain"]).unwrap().contains("a.md"), "a.md was not named");
+        // the environment never lets git ask on the terminal
+        assert_eq!(commit_paths(r, &["never-existed.txt"], "x").unwrap(), None);
+    }
+
+    #[test]
+    fn main_checkout_of_a_worktree() {
+        if !git_ok() {
+            return;
+        }
+        let d = repo();
+        let r = d.path().join("main");
+        std::fs::create_dir_all(&r).unwrap();
+        g(&r, &["init", "--quiet"]);
+        g(&r, &["config", "user.name", "T"]);
+        g(&r, &["config", "user.email", "t@t"]);
+        g(&r, &["config", "commit.gpgsign", "false"]);
+        g(&r, &["commit", "--quiet", "--allow-empty", "-m", "init"]);
+        let wt = d.path().join("wt");
+        g(&r, &["worktree", "add", "--quiet", wt.to_str().unwrap()]);
+        let found = main_checkout(&wt).unwrap();
+        assert_eq!(std::fs::canonicalize(found).unwrap(), std::fs::canonicalize(&r).unwrap());
     }
 
     #[test]

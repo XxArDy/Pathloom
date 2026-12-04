@@ -155,3 +155,26 @@ pub(crate) fn find_cycle(stages: &[Stage]) -> Option<Vec<String>> {
     }
     Some(scc.into_iter().map(|n| g[n].to_string()).collect())
 }
+
+/// Stages in plan order: prerequisites before the stages that depend on them (layer = longest chain of
+/// dependencies), then by key. This is the left-to-right order of the board. A cycle cannot loop: layers stop
+/// growing after `n` passes.
+pub fn plan_sorted(mut stages: Vec<Stage>) -> Vec<Stage> {
+    let n = stages.len();
+    let mut layer: HashMap<String, usize> = stages.iter().map(|s| (s.key.clone(), 0)).collect();
+    for _ in 0..n {
+        let mut changed = false;
+        for s in &stages {
+            let l = s.depends.iter().filter_map(|d| layer.get(&d.id)).max().map_or(0, |m| m + 1).min(n);
+            if layer[&s.key] < l {
+                layer.insert(s.key.clone(), l);
+                changed = true;
+            }
+        }
+        if !changed {
+            break;
+        }
+    }
+    stages.sort_by(|a, b| layer[&a.key].cmp(&layer[&b.key]).then_with(|| a.key.cmp(&b.key)));
+    stages
+}

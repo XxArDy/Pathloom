@@ -1,6 +1,10 @@
 {
   "name": "pathloom",
   "private": true,
+  "description": "Local infinite canvas and roadmap for projects built with AI agents",
+  "repository": {"type":"git","url":"https://github.com/XxArDy/Pathloom"},
+  "homepage": "https://github.com/XxArDy/Pathloom",
+  "keywords": ["mcp","roadmap","whiteboard","ai-agents","project-planning"],
   "workspaces": [
     "packages/*",
     "apps/desktop"

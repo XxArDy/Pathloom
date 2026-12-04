@@ -34,7 +34,7 @@ pub enum Cmd {
         /// Start from a plan template (see `template list`)
         #[arg(long)]
         template: Option<String>,
-        /// Template language: en | uk
+        /// Template language: en | uk (default: system language)
         #[arg(long)]
         lang: Option<String>,
     },
@@ -171,7 +171,7 @@ pub enum Cmd {
         /// Only events of this stage key (repeatable); events without a stage are not filtered
         #[arg(long = "stage", value_name = "KEY")]
         stages: Vec<String>,
-        /// Only these event types, comma-separated or repeated: stage, board, claims, activity, proposal, agents, approval, decision, task (`hello` always passes)
+        /// Only these event types, comma-separated or repeated: stage, board, claims, activity, proposal, agents, approval, decision, task, waiting (`hello` always passes)
         #[arg(long = "type", value_name = "TYPE", value_delimiter = ',')]
         types: Vec<String>,
     },
@@ -210,10 +210,13 @@ pub enum Cmd {
         #[arg(long, default_value = "")]
         note: String,
     },
-    /// Commits whose subject names a stage or task (`AUTH-02: message`)
+    /// Commits whose subject names a stage or task (`AUTH-02: message`, `Fix race (AUTH-02)`)
     Commits {
         #[arg(long, value_name = "KEY")]
         stage: Option<String>,
+        /// Only commits of this task id
+        #[arg(long, value_name = "ID")]
+        task: Option<String>,
         #[arg(long)]
         limit: Option<usize>,
     },
@@ -238,8 +241,7 @@ pub enum Cmd {
         propose: bool,
     },
     /// Export the plan as Markdown, CSV, GitHub-issues JSON or read-only HTML (stdout, or -o FILE)
-    #[command(subcommand)]
-    Export(ExportCmd),
+    Export(ExportArgs),
     /// Change history: what each logged action changed in the plan files
     History {
         #[arg(long, default_value_t = 20)]
@@ -247,11 +249,53 @@ pub enum Cmd {
     },
     /// Undo one history entry (only when its files were not changed since)
     Revert { id: String },
+    /// Git settings of the project
+    #[command(subcommand)]
+    Git(GitCmd),
+    /// Commands that agents may run through the MCP `run_check` tool (owner's machine-local allow-list in .pathloom/local.toml)
+    #[command(subcommand)]
+    Checks(ChecksCmd),
+    /// Code review of a task: add findings (a new round), mark them fixed, pass the review
+    Review {
+        task_id: String,
+        /// New finding (one line); repeatable. Any finding opens the next round
+        #[arg(long = "finding", value_name = "TEXT")]
+        findings: Vec<String>,
+        /// Severity of the findings given now: high | med | low (default med)
+        #[arg(long)]
+        severity: Option<String>,
+        /// Finding ids that are fixed, comma-separated (1,2)
+        #[arg(long, value_delimiter = ',', value_name = "IDS")]
+        fixed: Vec<u32>,
+        /// Close the review as passed (refused while findings are open, unless --force)
+        #[arg(long)]
+        pass: bool,
+        /// Pass although findings are open
+        #[arg(long, requires = "pass")]
+        force: bool,
+    },
+    /// One call for a session start: your claims and recent actions, next tasks, what waits, counts
+    Resume,
+    /// Progress in plain words: done, risks, what waits for you
+    Report {
+        /// Look back this many days
+        #[arg(long, default_value_t = 7)]
+        days: u32,
+        /// en | uk (default: system language)
+        #[arg(long)]
+        lang: Option<String>,
+        /// Print Markdown (summary, done tasks, overdue, blocked)
+        #[arg(long)]
+        md: bool,
+    },
     /// Run the MCP server on stdio
     Mcp {
         /// Expose read-only tools only
         #[arg(long)]
         read_only: bool,
+        /// Tools to expose: `all` (default), `core` (a short list that saves context) or tool names, comma-separated
+        #[arg(long, default_value = "all", value_name = "core|all|NAMES")]
+        tools: String,
     },
 }
 
@@ -310,24 +354,22 @@ pub enum TaskCmd {
         #[arg(long)]
         direct: bool,
     },
+    /// One task in full: state, note, files, proof, review, screenshots, claim, check history
+    Show { task_id: String },
     /// Mark a task done. With --run the check runs first and is stored as evidence; a failing check keeps it open
     Done {
         task_id: String,
-        /// Check to run before closing, e.g. "cargo test" (through the system shell; output is shown)
+        /// Check to run before closing, e.g. "cargo test" (through the system shell). Pathloom writes the log
+        /// (.pathloom/checks/) and takes commit and branch from git itself
         #[arg(long, value_name = "CMD")]
         run: Option<String>,
-        /// Short result to store with the evidence, e.g. "94 passed"
-        #[arg(long, requires = "run")]
+        /// Proof that is not a command: an http(s) link (post, Figma, PR) or a project-relative path (screenshot).
+        /// Works without --run
+        #[arg(long, value_name = "URL")]
+        link: Option<String>,
+        /// Short result to store with the evidence, e.g. "94 passed" (needs --run or --link)
+        #[arg(long)]
         summary: Option<String>,
-        /// Link or path to the full log
-        #[arg(long, requires = "run")]
-        log: Option<String>,
-        /// Commit the check ran on (7-40 hex sha)
-        #[arg(long, requires = "run", value_name = "SHA")]
-        commit: Option<String>,
-        /// Git branch the check ran on
-        #[arg(long, requires = "run")]
-        branch: Option<String>,
     },
     /// Set the delivery status of a task: claimed, pushed, merged, verified or accepted
     Status {
@@ -344,6 +386,20 @@ pub enum TaskCmd {
     },
     Undo {
         task_id: String,
+    },
+    /// Attach a screenshot to a task (an outside file is copied to .pathloom/artifacts/<ID>/)
+    Shot {
+        task_id: String,
+        /// Image (png, jpg, jpeg, webp, gif; up to 10 MiB): project-relative or absolute path
+        path: String,
+        /// before | after
+        #[arg(long)]
+        label: Option<String>,
+        /// dark | light
+        #[arg(long)]
+        theme: Option<String>,
+        #[arg(long)]
+        caption: Option<String>,
     },
     /// Claim a task so other agents skip it (renews when you already hold it)
     Claim {
@@ -392,6 +448,22 @@ pub enum TaskCmd {
 }
 
 #[derive(Subcommand, Debug)]
+pub enum GitCmd {
+    /// Commit the files of every logged action by itself (only those files; other changes stay as they are)
+    AutoCommit { value: OnOff },
+}
+
+#[derive(Subcommand, Debug)]
+pub enum ChecksCmd {
+    /// Commands that agents may run
+    List,
+    /// Allow a command (exact text), e.g. "cargo test --workspace"
+    Add { command: String },
+    /// Forbid a command again
+    Remove { command: String },
+}
+
+#[derive(Subcommand, Debug)]
 pub enum AgentCmd {
     /// Create or update a profile (unset flags keep the current value)
     Set {
@@ -428,7 +500,7 @@ pub enum TemplateCmd {
     /// Add a template's stages to this project
     Apply {
         id: String,
-        /// en | uk
+        /// en | uk (default: system language)
         #[arg(long)]
         lang: Option<String>,
     },
@@ -511,6 +583,19 @@ pub struct ExportOut {
     /// Write to this file instead of stdout
     #[arg(short, long, value_name = "FILE")]
     pub output: Option<PathBuf>,
+}
+
+/// `export md` or `export --format md` (the same thing).
+#[derive(clap::Args, Debug)]
+#[command(args_conflicts_with_subcommands = true, subcommand_required = false)]
+pub struct ExportArgs {
+    #[command(subcommand)]
+    pub cmd: Option<ExportCmd>,
+    /// md | csv | github | html (alias of the positional form)
+    #[arg(long, value_name = "FORMAT")]
+    pub format: Option<String>,
+    #[command(flatten)]
+    pub out: ExportOut,
 }
 
 #[derive(Subcommand, Debug)]

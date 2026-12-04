@@ -21,6 +21,7 @@ fn ev(cmd: &str, code: i32) -> Evidence {
         branch: None,
         at: String::new(),
         by: "claude".into(),
+        ..Default::default()
     }
 }
 

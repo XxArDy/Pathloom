@@ -3,6 +3,57 @@
 All notable changes to Pathloom. Versions follow [Semantic Versioning](https://semver.org/); the file and MCP formats are versioned
 separately as `pathloom/1`.
 
+## 0.1.2 (beta) - 2026-12-03
+
+### Added
+- Agents in git worktrees: `pathloom` and `pathloom mcp` started in a `git worktree` open the main checkout's plan. A claim made there records the worktree path, and `project_info` shows it.
+- `run_check`: Pathloom runs the check itself and records the result as evidence (exit code, duration, log in `.pathloom/checks/`, commit, branch), marked as run by Pathloom instead of reported by the agent. Only commands the owner allowed can run: the list is machine-local (`.pathloom/local.toml`, git-ignored, managed with `pathloom checks list|add|remove`), so a commit cannot add a command. A `checks` key in `project.toml` is ignored and reported by `validate` and `project_info`. A passing check closes the task; a failing one can open a `Fix: ...` task in a stage you name.
+- Reruns in evidence: tests that passed after a rerun are listed, and the board shows "green, with rerun".
+- Proof without a command: a link (published post, Figma, PR) or a screenshot path is enough for non-code work, and `require_evidence` accepts it.
+- Review rounds: `review_task` (and `pathloom review`) records findings with severity, which were fixed, and when the review passed. A task with open findings shows as in code review.
+- Screenshots on tasks (`add_artifact`, `pathloom task shot`): up to 20 per task, marked before/after and dark/light, with a caption; a screenshot can be the task's proof.
+- Commits link to tasks by themselves: `Fix race (WIRE-04)` and `(WIRE-04, 05)` count, `list_commits` can filter by task, and evidence takes the task's newest commit when you give none.
+- `next` marks tasks whose soft dependencies are not done yet and lists them after tasks that are fully ready.
+- Waiting for me: one counter (approvals, decisions, proposals, tasks of the owner) in `project_info` and `next`, a `waiting` event in `pathloom watch`, and one **Waiting for me** page that now also lists proposals (approve, reject, open the diff).
+- `[git] auto_commit = true` in `project.toml` (`pathloom git auto-commit on|off`): after each CLI or MCP action Pathloom commits only the plan files it changed, with the message `Pathloom: <summary>` (not for proposals; a stage rename commits every file it touched). It runs the repository's git hooks and signing, never waits for a terminal prompt, and a failed commit never fails the action.
+- Fewer tokens: `pathloom mcp --tools core` serves 14 tools instead of all of them (or pass a comma list); `resume` replaces three calls at session start; `report` summarizes progress in plain words (`pathloom report --days 7`).
+- Plugin command `/pathloom`: shows where work stopped and what is next.
+- Every MCP tool has a title and all four hints (read-only, destructive, idempotent, open-world).
+- Six templates for other roles, in English and Ukrainian: content plan, research, test plan, design sprint, client project, software feature.
+
+- `pathloom task show <ID>` (text and `--json`), `pathloom report --md --lang en|uk`, `export --format X` as an alias of `export X`, `task done --link URL` (proof without `--run`).
+- Check run history: each `run_check` / `task done --run` is recorded in git-ignored `.pathloom/runs.jsonl` (last 50 per task); `task show` and `get_stage` (`run_stats`) show the pass rate and a `flaky` mark (pass and fail among the last 10).
+- Desktop commands for the UI: `checks_list`, `checks_add`, `checks_remove`, `report_text`.
+- Docs: [Data and network](docs/data-and-network.md).
+
+### Changed
+- `review --pass` / `review_task passed: true` is refused (`OPEN_FINDINGS`) while findings are open, unless `--force` / `force: true`.
+- `pathloom mcp --read-only` lists only read tools. `--tools core` `tools/list` is about 13 KB (was 27 KB): shorter descriptions, compact `spec`, `evidence` and `session` schemas (the full spec schema is the resource `pathloom://schema/spec`).
+- `stage list` and `next` use plan order (prerequisites first); claiming a task on a blocked stage works and returns a `warning`.
+- No "claim it first" hint for the owner's own tasks (`who: me` / `human:*`, or author `me`).
+- `init`, `template apply` and `report` default to the system language (`LC_ALL`/`LANG`, on Windows the user locale; `uk` or else `en`). Reports have Ukrainian text.
+- `pathloom git auto-commit on|off` commits the changed `project.toml` itself. Text `next` shows soft dependencies ("after: API (soft)"). A bad `depends` entry says the accepted forms.
+- A new file with no sibling to copy line endings from gets CRLF when git has `core.autocrlf=true`.
+- A new file takes the line endings of a sibling file with the same extension, so a Windows checkout with CRLF stays free of whole-file diffs.
+- A claim stays alive while its agent's MCP connection is open (a keep-alive every minute, subagents of one Claude Code session share it). Claims are not shown as stale while connected; a silent agent is still visible by its missing heartbeat. Only claims made through that connection are kept alive (not those of a crashed session, and not on a read-only server).
+
+### Security
+- A gate's `check` set by an agent no longer runs by itself: `pathloom gate run` refuses a command that is not on the allow-list (and names `pathloom checks add`); the app asks to confirm the exact command, and runs it only if it is still the stage's `check`.
+- The command allow-list is owner-only: agents cannot edit it over MCP, and any other command gets `FORBIDDEN`.
+- Evidence sent by agents can never claim to be run by Pathloom, and `pathloom task done --run` takes commit, branch and log from Pathloom itself instead of from flags. A missing `exit_code` is an error, not a pass.
+- An agent cannot pass the review of a task it holds the claim on.
+- The worktree plan is used only when the folder is a worktree listed by the main checkout (a crafted `.git` file is not followed).
+- The desktop app opens only documents and images with one click from a task link; any other file type is revealed in the file manager.
+- `run_check` kills everything the command started (process group on Unix), stops a log at 50 MiB and runs one check at a time per server.
+- Screenshots: only png, jpg, gif or webp (checked by content) up to 10 MiB; no symbolic links, network shares or device paths; the task id is validated before it is used in a path; a file from outside the project is copied into `.pathloom/artifacts/` (git-ignored).
+
+### Fixed
+- Rewriting a stage or board file no longer turns CRLF into LF (or the reverse): Pathloom keeps the line endings of the file it replaces. Only text files are converted: images and other binary files are written byte for byte.
+- A worktree with its own committed `.pathloom/` now uses the main checkout's plan.
+- `report` counts a task once, and only while it is done.
+- Check commands with quoted arguments run correctly on Windows.
+- `run_check` keeps its result when closing the task fails; screenshot limits are checked under the plan lock.
+
 ## 0.1.1 (beta) - 2026-11-20
 
 ### Added

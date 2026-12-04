@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useState } from 'react';
 import { useTranslation } from 'react-i18next';
-import { IconX, IconRotate, IconAlertTriangle, IconKeyboard, IconAdjustments, IconPlus, IconSparkles, IconCopy, IconCheck } from '@tabler/icons-react';
+import { IconX, IconRotate, IconAlertTriangle, IconKeyboard, IconAdjustments, IconPlus, IconSparkles, IconCopy, IconCheck, IconTerminal2 } from '@tabler/icons-react';
 import { api, errorText } from '../api';
 import { useApp } from '../store';
 import { allThemes } from '../theme';
@@ -132,10 +132,15 @@ function Reminders() {
 
 function General() {
   const { t, i18n } = useTranslation();
-  const { theme, renderStyle, customThemes, set, edgeHideRedundant, edgeBundle } = useApp();
+  const { theme, renderStyle, customThemes, set, edgeHideRedundant, edgeBundle, simple } = useApp();
   const [reopen, setReopen] = useState(reopenLastEnabled());
   return (
     <dl className="meta settings-general">
+      <dt><label htmlFor="set-simple">{t('settings.simple')}</label></dt>
+      <dd className="with-hint">
+        <input id="set-simple" type="checkbox" checked={simple} onChange={(e) => set({ simple: e.target.checked })} />
+        <span className="hint inline">{t('settings.simpleHint')}</span>
+      </dd>
       <dt>{t('sidebar.language')}</dt>
       <dd>
         <select value={i18n.language.startsWith('uk') ? 'uk' : 'en'} onChange={(e) => setLanguage(e.target.value as 'en' | 'uk')}>
@@ -170,7 +175,7 @@ function General() {
   );
 }
 
-function CopyLine({ text }: { text: string }) {
+export function CopyLine({ text }: { text: string }) {
   const { t } = useTranslation();
   const [done, setDone] = useState(false);
   return (
@@ -180,6 +185,42 @@ function CopyLine({ text }: { text: string }) {
         {done ? <IconCheck size={14} /> : <IconCopy size={14} />}
       </button>
     </div>
+  );
+}
+
+/** The owner's allow-list of check commands: only these run without asking (gates, re-checks). */
+function AllowedChecks() {
+  const { t } = useTranslation();
+  const { set } = useApp();
+  const [list, setList] = useState<string[] | null>(null);
+  const [draft, setDraft] = useState('');
+  const fail = (e: unknown) => set({ error: errorText(e) });
+  const load = () => api.checksList().then(setList).catch((e) => { setList([]); fail(e); });
+  useEffect(() => { void load(); }, []);
+  const add = () => {
+    const cmd = draft.trim();
+    if (!cmd) return;
+    api.checksAdd(cmd).then(() => { setDraft(''); return load(); }).catch(fail);
+  };
+  return (
+    <>
+      <h3>{t('checks.title')}</h3>
+      <p className="hint warn-note"><IconAlertTriangle size={14} />{t('checks.warning')}</p>
+      {list && list.length === 0 && <p className="hint">{t('checks.empty')}</p>}
+      <ul className="check-list">
+        {(list ?? []).map((c) => (
+          <li key={c}>
+            <IconTerminal2 size={14} className="muted" />
+            <code title={c}>{c}</code>
+            <button className="icon-btn" title={t('checks.remove')} aria-label={`${t('checks.remove')}: ${c}`} onClick={() => void api.checksRemove(c).then(load).catch(fail)}><IconX size={14} /></button>
+          </li>
+        ))}
+      </ul>
+      <form className="check-add" onSubmit={(e) => { e.preventDefault(); add(); }}>
+        <input className="mono" value={draft} placeholder="npm test" aria-label={t('checks.add')} onChange={(e) => setDraft(e.target.value)} />
+        <button className="btn" type="submit" disabled={!draft.trim()}><IconPlus size={14} />{t('checks.add')}</button>
+      </form>
+    </>
   );
 }
 
@@ -222,6 +263,7 @@ function Agents() {
           onChange={(e) => { const v = Math.round(Number(e.currentTarget.value)); if (v >= 1 && v <= 100) set({ quotaWarn: v }); }} />
       </label>
       <p className="hint">{t('settings.quotaWarnHint')}</p>
+      <AllowedChecks />
       <h3>{t('settings.claudeCode')}</h3>
       <p className="hint">{t('settings.claudeHint')}</p>
       <CopyLine text={'claude mcp add pathloom -- ' + cli + ' mcp'} />

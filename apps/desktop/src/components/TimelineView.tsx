@@ -3,6 +3,7 @@ import { useTranslation } from 'react-i18next';
 import { api, errorText, type Schedule } from '../api';
 import { useApp } from '../store';
 import { localDate } from '../reminders';
+import { fmtDate } from '../i18n';
 
 const day = (iso: string) => Date.UTC(+iso.slice(0, 4), +iso.slice(5, 7) - 1, +iso.slice(8, 10)) / 86_400_000;
 
@@ -27,7 +28,7 @@ export function TimelineView() {
     <div className="timeline">
       <div className="ag-head">
         <h2>{t('people.timeline.title')}</h2>
-        <span className="ag-meta">{t('people.timeline.finish', { date: sch.finish })}</span>
+        <span className="ag-meta">{t('people.timeline.finish', { date: fmtDate(sch.finish) })}</span>
         <span className="ag-meta"><span className="tl-key" />{t('people.timeline.legend')}</span>
       </div>
       {sch.items.length === 0 && <p className="muted">{t('people.timeline.empty')}</p>}

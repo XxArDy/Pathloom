@@ -63,6 +63,20 @@ pub struct InboxItem {
     pub kind: InboxKind,
 }
 
+/// What waits for the owner, in counts (`project_info.waiting`, the `waiting` event).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, serde::Deserialize)]
+pub struct Waiting {
+    pub total: usize,
+    /// Tasks in review.
+    pub approvals: usize,
+    /// Open decisions.
+    pub decisions: usize,
+    /// Pending proposals.
+    pub proposals: usize,
+    /// Open tasks of `me` / `owner` stages.
+    pub owner_tasks: usize,
+}
+
 /// Mark `id` as waiting for review: approval pending, checkbox open. Old reasons and comment are dropped
 /// (they already live in the stage comments).
 fn set_pending(s: &mut Stage, id: &str, by: &str) -> Result<()> {
@@ -333,6 +347,21 @@ impl Project {
             }
         }
         Ok(out)
+    }
+
+    /// Counts of everything that waits for the owner (same rules as [`Project::inbox`], plus pending proposals).
+    pub fn waiting(&self) -> Result<Waiting> {
+        let items = self.inbox()?;
+        let count = |k: InboxKind| items.iter().filter(|i| i.kind == k).count();
+        let mut w = Waiting {
+            approvals: count(InboxKind::Approval),
+            decisions: count(InboxKind::Decision),
+            owner_tasks: count(InboxKind::Owner),
+            proposals: self.list_proposals()?.len(),
+            total: 0,
+        };
+        w.total = w.approvals + w.decisions + w.owner_tasks + w.proposals;
+        Ok(w)
     }
 
     /// What waits for the owner: pending approvals, open decisions, then open tasks of stages tagged

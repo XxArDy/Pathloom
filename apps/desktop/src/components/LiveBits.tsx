@@ -7,6 +7,7 @@ import { agentText, ago, type ClaimView } from '../agents';
 import { useApp } from '../store';
 import { findTheme } from '../theme';
 import { Lightbox } from './ApprovalCard';
+import { fmtDateTime } from '../i18n';
 
 const STEPS = ['claimed', 'pushed', 'merged', 'verified', 'accepted'] as const;
 
@@ -157,7 +158,7 @@ export function UsageMeter() {
   const q = Object.entries(useUsage()?.quota ?? {});
   if (q.length === 0) return null;
   const max = Math.max(...q.map(([, v]) => v.percent_weekly));
-  const tip = q.map(([a, v]) => `${agentText(a, agents)}: ${Math.round(v.percent_weekly)}%${v.resets_at ? ` · ${t('live.resets', { at: new Date(v.resets_at).toLocaleString() })}` : ''}`).join('\n');
+  const tip = q.map(([a, v]) => `${agentText(a, agents)}: ${Math.round(v.percent_weekly)}%${v.resets_at ? ` · ${t('live.resets', { at: fmtDateTime(v.resets_at) })}` : ''}`).join('\n');
   return <span className={`usage-meter ${max >= quotaWarn ? 'warn' : ''}`} title={tip}>{t('live.limit', { percent: Math.round(max) })}</span>;
 }
 

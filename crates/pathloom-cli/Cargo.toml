@@ -4,6 +4,10 @@ description = "Pathloom command line and MCP server for AI agents"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
+repository.workspace = true
+homepage.workspace = true
+keywords.workspace = true
+categories.workspace = true
 
 [[bin]]
 name = "pathloom"
